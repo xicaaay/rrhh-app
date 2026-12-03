@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RRHH Automatizado · Demo",
-  description: "Demo de automatización del proceso de reclutamiento para RRHH.",
+  title: "RRHH",
+  description: "Solicitud de plazas y reclutamiento.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

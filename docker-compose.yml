@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: rrhh-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rrhh
+      POSTGRES_PASSWORD: rrhh_local
+      POSTGRES_DB: rrhh
+    ports:
+      - "5435:5432"
+    volumes:
+      - rrhh_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rrhh -d rrhh"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  rrhh_pgdata:
