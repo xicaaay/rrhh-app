@@ -56,3 +56,77 @@ export function formatoSalario(min: string | number, max: string | number | null
 
 export const formatoFecha = (d: Date | string) =>
   new Intl.DateTimeFormat("es-GT", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Guatemala" }).format(new Date(d));
+
+type TipoPregunta = (typeof schema.tipoPregunta.enumValues)[number];
+type TipoEvaluacion = (typeof schema.tipoEvaluacion.enumValues)[number];
+type EstadoAsignacion = (typeof schema.estadoAsignacion.enumValues)[number];
+type EstadoCorreo = (typeof schema.estadoCorreo.enumValues)[number];
+type TipoCorreo = (typeof schema.tipoCorreo.enumValues)[number];
+
+export const TIPO_PREGUNTA: Record<TipoPregunta, string> = {
+  si_no: "Sí / No",
+  texto_corto: "Texto corto",
+  texto_largo: "Texto largo",
+  numero: "Número",
+  moneda: "Monto (Q)",
+  opcion_unica: "Opción única",
+  opcion_multiple: "Opción múltiple",
+  archivo: "Archivo",
+  fecha: "Fecha",
+};
+
+export const TIPO_EVALUACION: Record<TipoEvaluacion, { label: string; descripcion: string }> = {
+  cuestionario: { label: "Cuestionario", descripcion: "Preguntas adicionales agrupadas." },
+  quiz_lectura: { label: "Quiz de lectura", descripcion: "Instrucciones, una lectura y preguntas sobre ella." },
+  prueba_tecnica: { label: "Prueba técnica", descripcion: "Enunciado con archivos adjuntos y entrega con fecha límite." },
+};
+
+export const ESTADO_ASIGNACION: Record<EstadoAsignacion, { label: string; clase: string }> = {
+  pendiente: { label: "Pendiente", clase: "bg-zinc-100 text-zinc-600 ring-zinc-200" },
+  enviada: { label: "Enviada", clase: "bg-sky-50 text-sky-700 ring-sky-200" },
+  en_progreso: { label: "En progreso", clase: "bg-amber-50 text-amber-700 ring-amber-200" },
+  entregada: { label: "Entregada", clase: "bg-indigo-50 text-indigo-700 ring-indigo-200" },
+  vencida: { label: "Vencida", clase: "bg-rose-50 text-rose-700 ring-rose-200" },
+  calificada: { label: "Calificada", clase: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
+};
+
+export const ESTADO_CORREO: Record<EstadoCorreo, { label: string; clase: string }> = {
+  en_cola: { label: "Registrado", clase: "bg-zinc-100 text-zinc-600 ring-zinc-200" },
+  enviado: { label: "Enviado", clase: "bg-sky-50 text-sky-700 ring-sky-200" },
+  entregado: { label: "Entregado", clase: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
+  retrasado: { label: "Retrasado", clase: "bg-amber-50 text-amber-700 ring-amber-200" },
+  abierto: { label: "Abierto", clase: "bg-indigo-50 text-indigo-700 ring-indigo-200" },
+  clic: { label: "Clic", clase: "bg-violet-50 text-violet-700 ring-violet-200" },
+  rebotado: { label: "Rebotado", clase: "bg-rose-50 text-rose-700 ring-rose-200" },
+  queja: { label: "Spam", clase: "bg-rose-50 text-rose-700 ring-rose-200" },
+  fallido: { label: "Fallido", clase: "bg-rose-50 text-rose-700 ring-rose-200" },
+};
+
+export const TIPO_CORREO: Record<TipoCorreo, string> = {
+  confirmacion_postulacion: "Confirmación de postulación",
+  invitacion_evaluacion: "Invitación a evaluación",
+  recordatorio_evaluacion: "Recordatorio de evaluación",
+  actualizacion_estado: "Actualización al candidato",
+  respuesta_consulta: "Respuesta a consulta",
+  notificacion_solicitud: "Aviso interno",
+  otro: "Otro",
+};
+
+/** Muestra una respuesta guardada usando las etiquetas de sus opciones. */
+export function formatearValor(valor: unknown, opciones?: { valor: string; etiqueta: string }[] | null, tipo?: string | null): string {
+  if (valor === null || valor === undefined || valor === "") return "—";
+  const etiqueta = (v: string) => opciones?.find((o) => o.valor === v)?.etiqueta ?? (v === "si" ? "Sí" : v === "no" ? "No" : v);
+  if (Array.isArray(valor)) return valor.map((v) => etiqueta(String(v))).join(", ");
+  if (typeof valor === "object") return (valor as { nombre?: string }).nombre ?? JSON.stringify(valor);
+  if (tipo === "moneda" && typeof valor === "number") {
+    return new Intl.NumberFormat("es-GT", { style: "currency", currency: "GTQ", maximumFractionDigits: 2 }).format(valor);
+  }
+  if (tipo === "fecha" && typeof valor === "string") {
+    return new Intl.DateTimeFormat("es-GT", { dateStyle: "medium", timeZone: "UTC" }).format(new Date(valor));
+  }
+  if (typeof valor === "string") return etiqueta(valor);
+  return String(valor);
+}
+
+export const formatoTamano = (bytes: number) =>
+  bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;

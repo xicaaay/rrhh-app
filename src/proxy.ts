@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { COOKIE_SESION } from "@/lib/auth/constantes";
 
 // Rutas accesibles sin sesión.
-const PUBLICAS = ["/login", "/empleos"];
+const PUBLICAS = ["/login", "/empleos", "/portal"];
 
 /**
  * Verificación optimista: solo revisa que exista la cookie (sin tocar la base).

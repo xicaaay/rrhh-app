@@ -1,5 +1,6 @@
 import { getUsuarioActual } from "@/lib/auth/dal";
 import { resumenPorEstado } from "@/lib/servicios/plazas";
+import { contarConsultasAbiertas } from "@/lib/servicios/postulaciones";
 import { NAV_ADMIN } from "./nav-items";
 import { Nav } from "./sidebar";
 
@@ -7,6 +8,7 @@ import { Nav } from "./sidebar";
 export async function NavAdmin() {
   const u = await getUsuarioActual();
   if (u.rol !== "admin") return null;
-  const conteo = await resumenPorEstado({ id: u.id, rol: u.rol, areaId: u.areaId });
-  return <Nav items={NAV_ADMIN.map((i) => (i.href === "/aprobaciones" ? { ...i, badge: conteo.solicitada } : i))} />;
+  const [conteo, dudas] = await Promise.all([resumenPorEstado({ id: u.id, rol: u.rol, areaId: u.areaId }), contarConsultasAbiertas()]);
+  const badges: Record<string, number | undefined> = { "/aprobaciones": conteo.solicitada, "/postulaciones": dudas || undefined };
+  return <Nav items={NAV_ADMIN.map((i) => (i.href in badges ? { ...i, badge: badges[i.href] } : i))} />;
 }

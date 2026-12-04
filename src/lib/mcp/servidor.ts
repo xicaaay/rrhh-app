@@ -9,6 +9,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { schema as s } from "@/lib/db/tipos";
 import * as C from "@/lib/servicios/candidatos";
+import * as Cf from "@/lib/servicios/configuracion-plaza";
+import * as Po from "@/lib/servicios/postulaciones";
 import * as P from "@/lib/servicios/plazas";
 
 const CANAL = "claude_mcp" as const;
@@ -310,6 +312,122 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
       },
     },
     ({ postulacionId, ...analisis }) => ejecutar(() => C.guardarAnalisisIa(actor, postulacionId, analisis, CANAL)),
+  );
+
+  // ─── Formulario, evaluaciones y proceso de candidatos ─────────────────
+
+  const opcion = z.object({ valor: z.string().describe("Identificador corto, p. ej. 'a'"), etiqueta: z.string() });
+
+  server.registerTool(
+    "ver_configuracion_plaza",
+    {
+      title: "Formulario y evaluaciones de una plaza",
+      description: "Preguntas extra del formulario de postulación y evaluaciones configuradas (con respuestas correctas y criterios).",
+      inputSchema: { plaza: refPlaza },
+      annotations: { readOnlyHint: true },
+    },
+    (a) => ejecutar(async () => Cf.obtenerConfiguracion(actor, await P.resolverPlazaId(a.plaza))),
+  );
+
+  server.registerTool(
+    "agregar_pregunta_formulario",
+    {
+      title: "Agregar pregunta extra al formulario",
+      description: "Agrega una pregunta específica de la plaza al formulario público de postulación (además de las 7 preguntas base).",
+      inputSchema: {
+        plaza: refPlaza,
+        texto: z.string(),
+        tipo: z.enum(s.tipoPregunta.enumValues).describe("No se admite 'archivo' (el CV ya se pide)"),
+        opciones: z.array(opcion).optional().describe("Obligatorio para opcion_unica / opcion_multiple"),
+        obligatoria: z.boolean().optional(),
+        ayuda: z.string().optional(),
+      },
+    },
+    ({ plaza, ...datos }) => ejecutar(async () => Cf.agregarPreguntaExtra(actor, await P.resolverPlazaId(plaza), datos, CANAL)),
+  );
+
+  server.registerTool(
+    "guardar_evaluacion",
+    {
+      title: "Crear o editar una evaluación",
+      description:
+        "Crea (sin evaluacionId) o reemplaza (con evaluacionId) una evaluación de la plaza: cuestionario, quiz_lectura " +
+        "(requiere 'lectura') o prueba_tecnica. En preguntas de opción indica respuestaCorrecta con el 'valor' de la opción " +
+        "para calificarlas automáticamente; en abiertas, respuestaEsperada sirve de referencia. Al editar, envía la lista " +
+        "completa de preguntas (incluye 'id' en las que se conservan).",
+      inputSchema: {
+        plaza: refPlaza,
+        evaluacionId: z.string().optional(),
+        tipo: z.enum(s.tipoEvaluacion.enumValues),
+        titulo: z.string(),
+        instrucciones: z.string().optional(),
+        lectura: z.string().optional(),
+        tiempoLimiteMinutos: z.number().int().optional().describe("Cronómetro desde que el candidato la inicia"),
+        diasParaEntregar: z.number().int().optional().describe("Días desde que se envía al candidato"),
+        permiteAdjuntos: z.boolean().optional(),
+        criteriosCalificacion: z.string().optional().describe("Solo RRHH/IA; el candidato no los ve"),
+        preguntas: z.array(
+          z.object({
+            id: z.string().optional(),
+            texto: z.string(),
+            tipo: z.enum(s.tipoPregunta.enumValues),
+            opciones: z.array(opcion).optional(),
+            respuestaCorrecta: z.union([z.string(), z.array(z.string())]).optional(),
+            respuestaEsperada: z.string().optional(),
+            puntaje: z.number().optional(),
+            obligatoria: z.boolean().optional(),
+          }),
+        ),
+      },
+    },
+    ({ plaza, evaluacionId, ...datos }) =>
+      ejecutar(async () => Cf.guardarEvaluacion(actor, await P.resolverPlazaId(plaza), datos, { evaluacionId, canal: CANAL })),
+  );
+
+  server.registerTool(
+    "ver_candidato",
+    {
+      title: "Ficha del candidato",
+      description: "Datos, respuestas del formulario, evaluaciones enviadas (con respuestas), dudas y correos de una postulación.",
+      inputSchema: { postulacionId: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    (a) => ejecutar(() => Po.obtenerPostulacion(actor, a.postulacionId)),
+  );
+
+  server.registerTool(
+    "enviar_evaluacion",
+    {
+      title: "Enviar una evaluación a un candidato",
+      description: "Asigna una evaluación de la plaza al candidato y le envía el correo con su enlace. Confirma con el usuario antes.",
+      inputSchema: { postulacionId: z.string(), evaluacionId: z.string() },
+    },
+    (a) => ejecutar(() => Po.asignarEvaluacion(actor, a.postulacionId, a.evaluacionId, CANAL)),
+  );
+
+  server.registerTool(
+    "cambiar_etapa_candidato",
+    {
+      title: "Cambiar la etapa de un candidato",
+      description: "Mueve al candidato de etapa (en_revision, entrevista, oferta, contratado, descartado…). Con notificar=true se le envía un correo.",
+      inputSchema: {
+        postulacionId: z.string(),
+        etapa: z.enum(s.etapaPostulacion.enumValues),
+        notificar: z.boolean().optional(),
+        mensaje: z.string().optional().describe("Mensaje personalizado para el correo"),
+      },
+    },
+    (a) => ejecutar(() => Po.cambiarEtapa(actor, a.postulacionId, a.etapa, { notificar: a.notificar, mensaje: a.mensaje, canal: CANAL })),
+  );
+
+  server.registerTool(
+    "responder_duda_candidato",
+    {
+      title: "Responder la duda de un candidato",
+      description: "Responde una consulta abierta (ver_candidato muestra sus ids). La respuesta se envía por correo.",
+      inputSchema: { consultaId: z.string(), respuesta: z.string() },
+    },
+    (a) => ejecutar(() => Po.responderConsulta(actor, a.consultaId, a.respuesta, CANAL)),
   );
 
   return server;

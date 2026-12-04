@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { salir } from "@/app/actions/auth";
 import { getUsuarioActual } from "@/lib/auth/dal";
 
@@ -7,7 +8,7 @@ export async function UsuarioMenu() {
   return (
     <div className="flex items-center justify-between gap-2 border-t border-zinc-100 px-5 py-3">
       <div className="min-w-0">
-        <p className="truncate text-sm font-medium text-zinc-900">{usuario.nombre}</p>
+        <Link href="/cuenta" className="block truncate text-sm font-medium text-zinc-900 hover:text-indigo-700">{usuario.nombre}</Link>
         <p className="truncate text-[11px] text-zinc-400">
           {usuario.rol === "admin" ? "RRHH · Administrador" : usuario.cargo ?? "Solicitante"}
         </p>

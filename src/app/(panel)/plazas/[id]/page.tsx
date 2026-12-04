@@ -116,7 +116,7 @@ async function Detalle({ params }: Pick<PageProps<"/plazas/[id]">, "params">) {
                 {candidatos.map((c) => (
                   <li key={c.postulacionId} className="flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">
-                      <p className="text-sm font-medium">{c.nombre}</p>
+                      <Link href={`/postulaciones/${c.postulacionId}`} className="text-sm font-medium hover:text-indigo-700">{c.nombre}</Link>
                       <p className="truncate text-xs text-zinc-500">{c.email}{c.telefono && ` · ${c.telefono}`}</p>
                     </div>
                     <div className="flex items-center gap-3">
@@ -148,6 +148,24 @@ async function Detalle({ params }: Pick<PageProps<"/plazas/[id]">, "params">) {
               ))}
             </ol>
           </Card>
+
+          {esAdmin && (
+            <Card className="space-y-3 p-5">
+              <h2 className="text-sm font-semibold">Postulación</h2>
+              <p className="text-xs text-zinc-500">Preguntas extra del formulario y evaluaciones (quiz, lectura, prueba técnica).</p>
+              <Link href={`/plazas/${plaza.id}/configuracion`} className="inline-block rounded-lg px-3 py-1.5 text-sm font-medium text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50">
+                Formulario y evaluaciones
+              </Link>
+              {plaza.estado === "publicada" && (
+                <div>
+                  <p className="text-xs text-zinc-500">Enlace público para compartir:</p>
+                  <a href={`/empleos/${plaza.codigo}`} target="_blank" className="break-all font-mono text-xs text-indigo-600 hover:underline">
+                    {`${process.env.APP_URL ?? "http://localhost:3000"}/empleos/${plaza.codigo}`}
+                  </a>
+                </div>
+              )}
+            </Card>
+          )}
 
           {esAdmin && (
             <Card className="p-5">

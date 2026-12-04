@@ -6,6 +6,7 @@ import "server-only";
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema as s } from "@/lib/db";
+import { avisarCambioEstado, avisarNuevaSolicitud } from "./avisos-plazas";
 
 // ─── Tipos comunes ─────────────────────────────────────────────────────────
 
@@ -25,7 +26,7 @@ export class ErrorDominio extends Error {
 const esAdmin = (a: Actor) => a.rol === "admin";
 
 /** Valida con zod y convierte los errores en un mensaje legible. */
-function validar<T extends z.ZodType>(schema: T, datos: unknown): z.output<T> {
+export function validar<T extends z.ZodType>(schema: T, datos: unknown): z.output<T> {
   const r = schema.safeParse(datos);
   if (!r.success) {
     const detalle = r.error.issues
@@ -91,7 +92,7 @@ const EDITABLE_POR_SOLICITANTE: EstadoPlaza[] = ["borrador", "en_revision"];
 
 // ─── Helpers internos ──────────────────────────────────────────────────────
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function auditar(
   tx: Tx,
@@ -232,7 +233,7 @@ export async function crearSolicitud(actor: Actor, input: SolicitudPlazaInput, c
     throw new ErrorDominio("prohibido", "Solo puedes solicitar plazas para tu área");
   }
 
-  return db.transaction(async (tx) => {
+  const plaza = await db.transaction(async (tx) => {
     if (datos.puestoId) {
       const [puesto] = await tx
         .select({ areaId: s.puestos.areaId })
@@ -278,6 +279,8 @@ export async function crearSolicitud(actor: Actor, input: SolicitudPlazaInput, c
     await auditar(tx, actor, canal, "crear", plaza.id, { estado });
     return plaza;
   });
+  if (plaza.estado === "solicitada") await avisarNuevaSolicitud(plaza.id);
+  return plaza;
 }
 
 export async function editarSolicitud(
@@ -344,7 +347,7 @@ export async function cambiarEstado(
   opts: { comentario?: string; canal?: Canal } = {},
 ) {
   const canal = opts.canal ?? "panel";
-  return db.transaction(async (tx) => {
+  const resultado = await db.transaction(async (tx) => {
     const plaza = await cargarPlazaVisible(actor, plazaId, tx);
     const permitidas = esAdmin(actor)
       ? TRANSICIONES[plaza.estado]
@@ -387,6 +390,9 @@ export async function cambiarEstado(
     await auditar(tx, actor, canal, "cambiar_estado", plazaId, { de: plaza.estado, a: nuevo });
     return { id: plazaId, estadoAnterior: plaza.estado, estado: nuevo };
   });
+  if (nuevo === "solicitada") await avisarNuevaSolicitud(plazaId, resultado.estadoAnterior !== "borrador");
+  else await avisarCambioEstado(plazaId, nuevo, actor.id, opts.comentario);
+  return resultado;
 }
 
 export const aprobarPlaza = (actor: Actor, plazaId: string, comentario?: string, canal?: Canal) =>

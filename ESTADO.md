@@ -1,6 +1,6 @@
 # Estado del proyecto RRHH
 
-> Última actualización: 2026-12-03 · Rama de trabajo: `dev`
+> Última actualización: 2026-12-04 · Rama de trabajo: `dev` (ya en GitHub)
 
 ## Cómo levantarlo
 
@@ -14,7 +14,7 @@ npm run dev          # http://localhost:3000
 
 Otros: `npm run db:studio` (ver datos), `npm run db:reset` (borra y reconstruye todo), `npm run db:generate -- --name <nombre>` (nueva migración tras cambiar el esquema).
 
-Variables en `.env.local` (plantilla en `.env.example`): `DATABASE_URL`, `APP_URL`, `STORAGE_DRIVER=local`, `STORAGE_LOCAL_DIR`, `RESEND_API_KEY` (vacía aún), `SEED_PASSWORD` (opcional).
+Variables en `.env.local` (plantilla comentada en `.env.example`): `DATABASE_URL`, `APP_URL`, `EMPRESA_NOMBRE`, `TOKEN_SECRET` (enlaces de candidatos; obligatorio en producción), `RESEND_API_KEY` / `RESEND_FROM` / `RESEND_REPLY_TO` / `RESEND_WEBHOOK_SECRET`, `CRON_SECRET`, `STORAGE_DRIVER` (`local` o `gcs`), `STORAGE_LOCAL_DIR`, `GCS_BUCKET` / `GCS_PREFIX`, `SEED_PASSWORD` (opcional).
 
 ### Usuarios de prueba (seed)
 
@@ -50,30 +50,47 @@ Estados de plaza: `borrador → solicitada → (en_revision ↔ solicitada) → 
 
 | Paso | Estado | Commit |
 |---|---|---|
-| Base de datos (23 tablas), seed, auth, servicio de plazas, panel conectado a BD (resumen, listado, solicitud, detalle, edición, aprobaciones, notas internas) | ✅ | `8b46385` |
-| Servidor MCP para Claude + pantalla "Conectar Claude" (tokens) | ✅ probado | **sin commit** |
+| 1. Base de datos (23 tablas), seed, auth, servicio de plazas, panel conectado a BD | ✅ | `8b46385` |
+| 2. Servidor MCP para Claude + pantalla "Conectar Claude" (tokens) | ✅ | `2768aa5` |
+| 3. Evaluaciones y postulación pública | ✅ probado | **sin commit** |
+| 4. Correos con Resend (+ webhook y recordatorios) | ✅ probado en modo sin clave | **sin commit** |
+| 5. Driver de Google Cloud Storage | ✅ implementado, **sin probar** (faltan bucket/credenciales) | **sin commit** |
+| 6. Gestión de usuarios + "Mi cuenta" | ✅ | **sin commit** |
 
-### Servidor MCP (paso 2)
+### Servidor MCP
 
-- Endpoint `POST /api/mcp` (Streamable HTTP, sin estado), auth `Authorization: Bearer rrhh_…`.
-- Tokens: se crean en `/conectar-claude` (se muestran una vez, vencen a los 90 días, revocables, máximo 5 activos).
-- Herramientas del solicitante: `catalogo`, `crear_plaza`, `listar_plazas`, `ver_plaza`, `editar_plaza`, `cambiar_estado_plaza`, `listar_candidatos`.
-- Herramientas extra para RRHH: `eliminar_plaza`, `agregar_nota_interna`, `buscar_candidatos`, `expediente_candidato`, `guardar_analisis_candidato`.
-- Conectar desde Claude Code: `claude mcp add --transport http rrhh http://localhost:3000/api/mcp --header "Authorization: Bearer <token>"`.
+- Endpoint `POST /api/mcp` (Streamable HTTP, sin estado), auth `Authorization: Bearer rrhh_…`. Tokens en `/conectar-claude`.
+- Solicitante: `catalogo`, `crear_plaza`, `listar_plazas`, `ver_plaza`, `editar_plaza`, `cambiar_estado_plaza`, `listar_candidatos`.
+- RRHH además: `eliminar_plaza`, `agregar_nota_interna`, `buscar_candidatos`, `expediente_candidato`, `guardar_analisis_candidato`, `ver_configuracion_plaza`, `agregar_pregunta_formulario`, `guardar_evaluacion`, `ver_candidato`, `enviar_evaluacion`, `cambiar_etapa_candidato`, `responder_duda_candidato`.
 - Para claude.ai (web) haría falta OAuth: pendiente para cuando esté desplegado.
+
+### Evaluaciones y postulación (paso 3)
+
+- Servicios: `configuracion-plaza.ts` (preguntas extra + evaluaciones, solo RRHH), `postulaciones.ts` (portal público, enlace del candidato, ficha para RRHH/solicitante), `archivos.ts`.
+- Panel: `/plazas/[id]/configuracion` (preguntas extra, evaluaciones, adjuntos del enunciado), editor en `/plazas/[id]/configuracion/evaluacion/…`. En el editor, las opciones correctas se marcan con `*` al inicio de la línea (autocalificación).
+- `/postulaciones` (bandeja de candidatos de RRHH) y `/postulaciones/[id]` (ficha: respuestas, CV, enviar evaluación, calificar, cambiar etapa con aviso por correo, dudas, notas, enlace del candidato). El solicitante dueño ve la ficha sin IA, notas ni respuestas de evaluaciones.
+- Público: `/empleos` (plazas `publicada` con fecha límite vigente), `/empleos/PLZ-0001` (formulario: datos + 7 preguntas base + extra + CV; `?fuente=linkedin` registra el origen).
+- Enlace privado del candidato: `/portal/<token>` (estado, evaluaciones, dudas) y `/portal/<token>/evaluacion/<id>`. El token se deriva con HMAC (`TOKEN_SECRET`) de la postulación, así cada correo puede incluir el enlace; en BD solo va el hash. **Si cambia `TOKEN_SECRET`, los enlaces ya enviados dejan de funcionar.**
+- Quiz cronometrado: lectura y preguntas se muestran solo al iniciar; al acabarse el tiempo se envía solo (se aceptan respuestas incompletas). Fecha límite = días para entregar desde el envío; las vencidas se marcan solas.
+- Descargas: `/api/archivos/[id]` (panel, con permisos) y `/api/portal/[token]/archivos/[id]` (candidato).
+- Límite de subida: 10 MB por archivo (`next.config.ts`: `serverActions.bodySizeLimit` y `proxyClientMaxBodySize` en 55 MB).
+
+### Correos (paso 4)
+
+- `src/lib/servicios/correos.ts` llama a la API de Resend con `fetch`. **Sin `RESEND_API_KEY` no envía nada**: el correo queda registrado (estado "Registrado") en `/correos` y se imprime en la consola del servidor.
+- Se envían: confirmación de postulación, invitación a evaluación, recordatorio (< 24 h para vencer), cambio de etapa (opcional), respuesta a dudas, reenvío de enlace, y avisos internos (nueva solicitud → RRHH; cambio de estado → solicitante).
+- Webhook: `POST /api/webhooks/resend` (firma Svix con `RESEND_WEBHOOK_SECRET`) → `correo_eventos` y estado del correo (no retrocede de estado).
+- Cron: `GET /api/cron/recordatorios` con `Authorization: Bearer <CRON_SECRET>`, cada hora.
 
 ## Pendiente (en orden sugerido)
 
-1. **Hacer commit del paso 2** en `dev`. `dev` aún no está en GitHub (`git push -u origin dev`).
-2. **Paso 3 – Evaluaciones y postulación pública**
-   - UI para RRHH: configurar por plaza las preguntas extra (`plaza_preguntas`) y las evaluaciones (`evaluaciones`: `cuestionario`, `quiz_lectura` con instrucciones + lectura + preguntas, `prueba_tecnica` con archivos adjuntos, días para entregar y tiempo límite).
-   - Página pública `/empleos` real (hoy usa datos del demo) + formulario de postulación: preguntas base + extra + CV (usar `src/lib/storage`).
-   - Enlace privado del candidato (`postulaciones.token_acceso_hash`) para ver estado, responder evaluaciones y enviar dudas (`consultas`).
-   - Herramientas MCP para configurar evaluaciones.
-3. **Paso 4 – Correos con Resend**: confirmación de postulación, invitación a evaluación, recordatorios, cambios de estado y avisos al solicitante. Webhook de Resend → tablas `correos` y `correo_eventos`.
-4. Driver de Google Cloud Storage para archivos.
-5. Gestión de usuarios desde el panel (hoy solo por seed): crear usuarios, asignar área y rol, cambiar contraseña.
+1. **Commit de los pasos 3–6** en `dev` y push.
+2. **Resend**: crear la cuenta, verificar el dominio, poner `RESEND_API_KEY` y `RESEND_FROM`, y registrar el webhook.
+3. **Cron**: programar la llamada horaria a `/api/cron/recordatorios` en el hosting.
+4. **GCS**: crear un bucket privado y una cuenta de servicio con el rol "Storage Object User", configurar `STORAGE_DRIVER=gcs` y `GCS_BUCKET`, y probarlo.
+5. Despliegue + OAuth para conectar claude.ai (web) al MCP.
 6. Fase posterior: llamadas con IA.
+7. Mejoras posibles: fecha límite de postulación editable desde el panel; limpieza de archivos huérfanos en storage; límite de envíos por IP en el formulario público.
 
 ## Pendiente de decisión del usuario
 
@@ -81,6 +98,7 @@ Estados de plaza: `borrador → solicitada → (en_revision ↔ solicitada) → 
 
 ## Notas
 
-- La base local tiene datos de prueba: PLZ-0001 (publicada), PLZ-0002 (aprobada, creada vía MCP) y la candidata "Ana López" con un quiz de lectura respondido y un análisis de IA guardado. `npm run db:reset` la deja limpia.
+- La base local tiene datos de prueba: PLZ-0001 (publicada, con una pregunta extra y el quiz "Comprensión de requerimientos"), PLZ-0002 (aprobada, creada vía MCP), la candidata "Ana López" y el candidato "Persona Prueba E2E" (en entrevista, quiz calificado, duda respondida). `npm run db:reset` la deja limpia.
+- Si el puerto 3000 está ocupado, `next dev` usa otro (p. ej. 3002); los enlaces de los correos usan `APP_URL`.
 - Al cambiar el esquema: editar `schema.ts` → `npm run db:generate -- --name <nombre>` → `npm run db:migrate`. Los nombres de constraints deben tener ≤ 63 caracteres (Postgres los recorta).
 - Para probar servicios fuera de Next: `npx tsx --conditions=react-server --tsconfig tsconfig.json <script>` (por el paquete `server-only`).
