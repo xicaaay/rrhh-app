@@ -12,7 +12,11 @@
     "db:migrate": "drizzle-kit migrate",
     "db:seed": "tsx src/lib/db/seed.ts",
     "db:studio": "drizzle-kit studio",
-    "db:reset": "docker compose down -v && docker compose up -d --wait && npm run db:migrate && npm run db:seed"
+    "db:reset": "docker compose down -v && docker compose up -d --wait && npm run db:migrate && npm run db:seed",
+    "db:migrate:prod": "node scripts/migrar.mjs",
+    "gcp:setup": "bash deploy/gcp/setup.sh",
+    "gcp:deploy": "bash deploy/gcp/deploy.sh",
+    "gcp:scheduler": "bash deploy/gcp/scheduler.sh"
   },
   "dependencies": {
     "@google-cloud/storage": "^7.22.0",

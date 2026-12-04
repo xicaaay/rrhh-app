@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Imagen de Docker mínima para Cloud Run (.next/standalone + server.js).
+  output: "standalone",
   cacheComponents: true,
   // CV y entregas de evaluaciones (10 MB por archivo, hasta 5 archivos en una entrega).
   experimental: {

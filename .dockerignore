@@ -1,0 +1,15 @@
+# Nunca a la imagen: secretos, datos locales y artefactos
+.env
+.env.*
+!.env.example
+storage
+node_modules
+.next
+.git
+.gitignore
+coverage
+*.tsbuildinfo
+docker-compose.yml
+deploy
+*.log
+*.tmp.*

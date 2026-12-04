@@ -14,10 +14,11 @@ export interface Storage {
   eliminar(storageKey: string): Promise<void>;
 }
 
-const RAIZ_LOCAL = path.resolve(process.cwd(), process.env.STORAGE_LOCAL_DIR ?? "storage");
+// turbopackIgnore: rutas solo de tiempo de ejecución; sin esto el build incluye todo el proyecto en la imagen.
+const RAIZ_LOCAL = path.resolve(/* turbopackIgnore: true */ process.cwd(), process.env.STORAGE_LOCAL_DIR ?? "storage");
 
 function rutaSegura(storageKey: string) {
-  const ruta = path.resolve(RAIZ_LOCAL, storageKey);
+  const ruta = path.resolve(/* turbopackIgnore: true */ RAIZ_LOCAL, storageKey);
   if (!ruta.startsWith(RAIZ_LOCAL + path.sep)) throw new Error("storage_key inválida");
   return ruta;
 }

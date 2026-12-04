@@ -1,6 +1,8 @@
 /**
  * Seed inicial (idempotente): áreas, puestos base, preguntas base y usuarios demo.
  * Ejecutar con: npm run db:seed
+ * En producción (SEED_DEMO=false) solo carga el catálogo: no crea usuarios demo
+ * ni contraseñas. Lo corre el job de migraciones en cada despliegue.
  */
 import { config } from "dotenv";
 config({ path: ".env.local" });
@@ -100,6 +102,8 @@ async function main() {
           set: { texto: p.texto, ayuda: p.ayuda, tipo: p.tipo, opciones: p.opciones, orden: p.orden, sistema: true },
         });
     }
+
+    if (process.env.SEED_DEMO === "false") return;
 
     // Usuarios demo (el email es único sin distinguir mayúsculas)
     const usuarios: (typeof s.usuarios.$inferInsert)[] = [

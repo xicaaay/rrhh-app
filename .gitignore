@@ -44,3 +44,6 @@ next-env.d.ts
 
 # archivos subidos en desarrollo
 /storage
+
+# despliegue (configuración local)
+/deploy/gcp/config.env

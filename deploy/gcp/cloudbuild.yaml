@@ -1,0 +1,22 @@
+# Construye y publica las imágenes (app y migraciones) en Artifact Registry.
+# Lo invoca deploy.sh: gcloud builds submit --config deploy/gcp/cloudbuild.yaml --substitutions _IMAGE_BASE=…,_TAG=…
+substitutions:
+  _IMAGE_BASE: ""
+  _TAG: ""
+options:
+  machineType: E2_HIGHCPU_8
+  logging: CLOUD_LOGGING_ONLY
+  env: ["DOCKER_BUILDKIT=1"]
+steps:
+  - id: app
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "--target", "runner", "-t", "${_IMAGE_BASE}/app:${_TAG}", "-t", "${_IMAGE_BASE}/app:latest", "."]
+  - id: migrate
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "--target", "migrate", "-t", "${_IMAGE_BASE}/migrate:${_TAG}", "-t", "${_IMAGE_BASE}/migrate:latest", "."]
+images:
+  - ${_IMAGE_BASE}/app:${_TAG}
+  - ${_IMAGE_BASE}/app:latest
+  - ${_IMAGE_BASE}/migrate:${_TAG}
+  - ${_IMAGE_BASE}/migrate:latest
+timeout: 1800s

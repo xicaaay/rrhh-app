@@ -113,6 +113,15 @@ Estados de plaza: `borrador → solicitada → (en_revision ↔ solicitada) → 
 - **Filtros en `/plazas`**: estado, área (RRHH) y etiqueta, combinables.
 - **Etapa del candidato**: mensaje sugerido por etapa (editable) y corregido el selector que volvía a la etapa anterior tras guardar.
 
+### Despliegue en Google Cloud (preparado, sin aplicar)
+
+- Proyecto propio `code-reclutamiento` (facturación: Cuenta General) con Cloud Run, job de migraciones, Artifact Registry y secretos (`TOKEN_SECRET`, `CRON_SECRET`, `RESEND_API_KEY`). Base `rrhh-app` en la instancia compartida `sites-db` y bucket `rrhh-app-storage`, ambos en `code-crypto-shared`.
+- `Dockerfile` (targets `runner` y `migrate`), `deploy/gcp/` (`setup.sh`, `deploy.sh`, `scheduler.sh`, `cloudbuild.yaml`, `config.env.example`) y scripts `npm run gcp:*`.
+- El job de migraciones corre `scripts/migrar.mjs` y el seed con `SEED_DEMO=false` (catálogo sin usuarios demo). `/api/health` para la sonda de Cloud Run. Pool `DATABASE_POOL_MAX` (5). `PLANIFICADOR_INTERNO=false` + Cloud Scheduler cada 10 min.
+- Probado en local: build de ambas imágenes, migraciones dos veces sobre base vacía (idempotente) y la app respondiendo.
+- Solo se despliega `main` (deploy.sh lo exige y verifica que coincida con origin/main).
+- Falta: base en shared-resources (PR + plan/apply + isolate), crear el proyecto, `setup`, cargar `RESEND_API_KEY`, `deploy`, `scheduler` y el primer usuario admin.
+
 ## Pendiente (en orden sugerido)
 
 1. **Resend**: registrar el webhook cuando haya URL pública (`/api/webhooks/resend` + `RESEND_WEBHOOK_SECRET`). Crear el buzón real para respuestas y cambiar `RESEND_REPLY_TO`.
