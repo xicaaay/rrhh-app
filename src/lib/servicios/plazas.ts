@@ -482,3 +482,44 @@ export async function resumenPorEstado(actor: Actor) {
 export const esUuid = (v: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
+
+// ─── Resolución de referencias en lenguaje natural (MCP) ───────────────────
+
+/** Acepta un UUID o un código "PLZ-0001" (sin importar mayúsculas). */
+export async function resolverPlazaId(ref: string) {
+  const r = ref.trim();
+  if (esUuid(r)) return r;
+  const [fila] = await db
+    .select({ id: s.plazas.id })
+    .from(s.plazas)
+    .where(and(eq(sql`upper(${s.plazas.codigo})`, r.toUpperCase()), isNull(s.plazas.eliminadaEn)))
+    .limit(1);
+  if (!fila) throw new ErrorDominio("no_encontrado", `No existe la plaza "${ref}"`);
+  return fila.id;
+}
+
+/** Acepta UUID, slug o nombre del área. */
+export async function resolverAreaId(ref: string) {
+  const r = ref.trim();
+  if (esUuid(r)) return r;
+  const [fila] = await db
+    .select({ id: s.areas.id })
+    .from(s.areas)
+    .where(sql`lower(${s.areas.slug}) = lower(${r}) or lower(${s.areas.nombre}) = lower(${r})`)
+    .limit(1);
+  if (!fila) throw new ErrorDominio("no_encontrado", `No existe el área "${ref}"`);
+  return fila.id;
+}
+
+/** Acepta UUID o nombre del puesto dentro del área. Devuelve undefined si no hay coincidencia. */
+export async function resolverPuestoId(areaId: string, ref?: string) {
+  if (!ref) return undefined;
+  const r = ref.trim();
+  if (esUuid(r)) return r;
+  const [fila] = await db
+    .select({ id: s.puestos.id })
+    .from(s.puestos)
+    .where(and(eq(s.puestos.areaId, areaId), sql`lower(${s.puestos.nombre}) = lower(${r})`))
+    .limit(1);
+  return fila?.id;
+}

@@ -15,7 +15,8 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
             <p className="text-xs text-zinc-500">Ingresa con tu cuenta</p>
           </div>
         </div>
-        <Suspense fallback={<FormularioLogin />}>
+        {/* El placeholder NO es un formulario: así nadie envía uno sin el campo "desde". */}
+        <Suspense fallback={<div aria-busy="true" className="h-[218px] animate-pulse rounded-lg bg-zinc-50" />}>
           <FormularioConDestino searchParams={searchParams} />
         </Suspense>
       </div>
