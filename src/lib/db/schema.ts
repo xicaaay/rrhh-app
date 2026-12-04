@@ -549,6 +549,11 @@ export const evaluacionAsignaciones = pgTable(
     estado: estadoAsignacion("estado").notNull().default("pendiente"),
     enviadaEn: timestamp("enviada_en", { withTimezone: true }),
     fechaLimite: timestamp("fecha_limite", { withTimezone: true }),
+    /** Minutos para este candidato; si es null se usa el de la evaluación. */
+    tiempoLimiteMinutos: integer("tiempo_limite_minutos"),
+    /** Última vez que RRHH reabrió la evaluación tras una entrega o vencimiento. */
+    reabiertaEn: timestamp("reabierta_en", { withTimezone: true }),
+    vecesReabierta: integer("veces_reabierta").notNull().default(0),
     iniciadaEn: timestamp("iniciada_en", { withTimezone: true }),
     entregadaEn: timestamp("entregada_en", { withTimezone: true }),
     /** Comentario libre del candidato al entregar. */

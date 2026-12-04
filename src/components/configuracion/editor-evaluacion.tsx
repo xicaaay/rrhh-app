@@ -16,6 +16,8 @@ export type PreguntaEditor = {
   tipo: string;
   /** Una opción por línea; las correctas empiezan con "*". */
   opcionesTexto: string;
+  /** Etiqueta → valor de las opciones ya guardadas, para no cambiar su valor al editar el texto de otras. */
+  valoresOriginales?: Record<string, string>;
   respuestaEsperada: string;
   puntaje: string;
   obligatoria: boolean;
@@ -64,9 +66,14 @@ function serializar(e: EvaluacionEditor) {
     activa: e.activa,
     preguntas: e.preguntas.map((p) => {
       const lineas = p.opcionesTexto.split("\n").map((l) => l.trim()).filter(Boolean);
+      const usados = new Set<string>();
       const opciones = lineas.map((l) => {
         const etiqueta = l.replace(/^\*\s*/, "");
-        return { valor: slugOpcion(etiqueta), etiqueta, correcta: l.startsWith("*") };
+        // Las opciones existentes conservan su valor (las respuestas guardadas lo usan).
+        let valor = p.valoresOriginales?.[etiqueta] ?? slugOpcion(etiqueta);
+        for (let n = 2; usados.has(valor); n++) valor = `${slugOpcion(etiqueta)}_${n}`;
+        usados.add(valor);
+        return { valor, etiqueta, correcta: l.startsWith("*") };
       });
       const correctas = opciones.filter((o) => o.correcta).map((o) => o.valor);
       return {

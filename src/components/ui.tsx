@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { estadoPlazaInfo, etapaInfo, type EstadoPlaza, type EtapaCandidato } from "@/lib/data";
 
 export function Pill({ clase, children }: { clase: string; children: ReactNode }) {
   return (
@@ -7,16 +6,6 @@ export function Pill({ clase, children }: { clase: string; children: ReactNode }
       {children}
     </span>
   );
-}
-
-export function EstadoPlazaBadge({ estado }: { estado: EstadoPlaza }) {
-  const i = estadoPlazaInfo[estado];
-  return <Pill clase={i.clase}>{i.label}</Pill>;
-}
-
-export function EtapaBadge({ etapa }: { etapa: EtapaCandidato }) {
-  const i = etapaInfo[etapa];
-  return <Pill clase={i.clase}>{i.label}</Pill>;
 }
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -47,10 +36,3 @@ export function Puntaje({ valor }: { valor: number }) {
   );
 }
 
-export function DemoAviso() {
-  return (
-    <div className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-3 py-2 text-xs text-zinc-500">
-      Demo: datos de ejemplo sin conexión a servicios reales.
-    </div>
-  );
-}

@@ -52,10 +52,12 @@ Estados de plaza: `borrador → solicitada → (en_revision ↔ solicitada) → 
 |---|---|---|
 | 1. Base de datos (23 tablas), seed, auth, servicio de plazas, panel conectado a BD | ✅ | `8b46385` |
 | 2. Servidor MCP para Claude + pantalla "Conectar Claude" (tokens) | ✅ | `2768aa5` |
-| 3. Evaluaciones y postulación pública | ✅ probado | **sin commit** |
-| 4. Correos con Resend (+ webhook y recordatorios) | ✅ probado en modo sin clave | **sin commit** |
-| 5. Driver de Google Cloud Storage | ✅ implementado, **sin probar** (faltan bucket/credenciales) | **sin commit** |
-| 6. Gestión de usuarios + "Mi cuenta" | ✅ | **sin commit** |
+| 3. Evaluaciones y postulación pública | ✅ probado | `983cee3` |
+| 4. Correos con Resend (+ webhook y recordatorios) | ✅ probado en modo sin clave | `983cee3` |
+| 5. Driver de Google Cloud Storage | ✅ implementado, **sin probar** (faltan bucket/credenciales) | `983cee3` |
+| 6. Gestión de usuarios + "Mi cuenta" | ✅ | `983cee3` |
+| 7. Bloqueo tras entrega, reabrir/ajustar plazo por candidato, recordatorios 24 h y 2 h, avisos de 5 y 1 min, planificador interno | ✅ probado | ver `git log` |
+| Limpieza: se eliminaron las pantallas del demo y `src/lib/data.ts` (siguen en la rama `demo`, commit `7efec53`) | ✅ | ver `git log` |
 
 ### Servidor MCP
 
@@ -71,7 +73,9 @@ Estados de plaza: `borrador → solicitada → (en_revision ↔ solicitada) → 
 - `/postulaciones` (bandeja de candidatos de RRHH) y `/postulaciones/[id]` (ficha: respuestas, CV, enviar evaluación, calificar, cambiar etapa con aviso por correo, dudas, notas, enlace del candidato). El solicitante dueño ve la ficha sin IA, notas ni respuestas de evaluaciones.
 - Público: `/empleos` (plazas `publicada` con fecha límite vigente), `/empleos/PLZ-0001` (formulario: datos + 7 preguntas base + extra + CV; `?fuente=linkedin` registra el origen).
 - Enlace privado del candidato: `/portal/<token>` (estado, evaluaciones, dudas) y `/portal/<token>/evaluacion/<id>`. El token se deriva con HMAC (`TOKEN_SECRET`) de la postulación, así cada correo puede incluir el enlace; en BD solo va el hash. **Si cambia `TOKEN_SECRET`, los enlaces ya enviados dejan de funcionar.**
-- Quiz cronometrado: lectura y preguntas se muestran solo al iniciar; al acabarse el tiempo se envía solo (se aceptan respuestas incompletas). Fecha límite = días para entregar desde el envío; las vencidas se marcan solas.
+- Quiz cronometrado: lectura y preguntas se muestran solo al iniciar; avisos en pantalla a los 5 min y a 1 min (y cuenta regresiva en el título de la pestaña); al acabarse el tiempo se envía solo (se aceptan respuestas incompletas). Fecha límite = días para entregar desde el envío. Se marcan vencidas solas: por fecha límite o por cronómetro agotado (+2 min de gracia) sin enviar.
+- **Una entrega no se puede modificar ni reenviar** salvo que RRHH la reabra desde la ficha del candidato ("Reabrir para el candidato") o con la herramienta MCP `reprogramar_evaluacion`. Al reabrir: nuevos días desde hoy, minutos propios para ese candidato (opcional; si no, los de la evaluación), cronómetro desde cero, calificación borrada, respuestas anteriores precargadas, correo al candidato y registro en auditoría. Si aún no la entregó, el mismo formulario solo ajusta el plazo/tiempo.
+- Los días y minutos por defecto se editan en la evaluación (Formulario y evaluaciones → Editar); el ajuste por candidato vive en `evaluacion_asignaciones.tiempo_limite_minutos` (migración `0002`).
 - Descargas: `/api/archivos/[id]` (panel, con permisos) y `/api/portal/[token]/archivos/[id]` (candidato).
 - Límite de subida: 10 MB por archivo (`next.config.ts`: `serverActions.bodySizeLimit` y `proxyClientMaxBodySize` en 55 MB).
 
@@ -80,21 +84,17 @@ Estados de plaza: `borrador → solicitada → (en_revision ↔ solicitada) → 
 - `src/lib/servicios/correos.ts` llama a la API de Resend con `fetch`. **Sin `RESEND_API_KEY` no envía nada**: el correo queda registrado (estado "Registrado") en `/correos` y se imprime en la consola del servidor.
 - Se envían: confirmación de postulación, invitación a evaluación, recordatorio (< 24 h para vencer), cambio de etapa (opcional), respuesta a dudas, reenvío de enlace, y avisos internos (nueva solicitud → RRHH; cambio de estado → solicitante).
 - Webhook: `POST /api/webhooks/resend` (firma Svix con `RESEND_WEBHOOK_SECRET`) → `correo_eventos` y estado del correo (no retrocede de estado).
-- Cron: `GET /api/cron/recordatorios` con `Authorization: Bearer <CRON_SECRET>`, cada hora.
+- Recordatorios a quien no ha entregado: 24 h antes (si el plazo total es ≥ 36 h) y 2 h antes (si es ≥ 4 h), cada uno una sola vez por envío/reapertura.
+- Planificador interno (`src/instrumentation.ts` → `src/lib/planificador.ts`): procesa vencimientos y recordatorios cada 10 min mientras el servidor esté encendido. En hosting serverless: `PLANIFICADOR_INTERNO=false` y llamar al cron externo `GET /api/cron/recordatorios` con `Authorization: Bearer <CRON_SECRET>`.
 
 ## Pendiente (en orden sugerido)
 
-1. **Commit de los pasos 3–6** en `dev` y push.
-2. **Resend**: crear la cuenta, verificar el dominio, poner `RESEND_API_KEY` y `RESEND_FROM`, y registrar el webhook.
-3. **Cron**: programar la llamada horaria a `/api/cron/recordatorios` en el hosting.
-4. **GCS**: crear un bucket privado y una cuenta de servicio con el rol "Storage Object User", configurar `STORAGE_DRIVER=gcs` y `GCS_BUCKET`, y probarlo.
-5. Despliegue + OAuth para conectar claude.ai (web) al MCP.
-6. Fase posterior: llamadas con IA.
-7. Mejoras posibles: fecha límite de postulación editable desde el panel; limpieza de archivos huérfanos en storage; límite de envíos por IP en el formulario público.
-
-## Pendiente de decisión del usuario
-
-- Las pantallas del demo (`/areas`, `/candidatos`, `/llamadas`, `/automatizaciones`, `/nueva-plaza`, `/publicar`, y `src/lib/data.ts`) siguen en el código con datos de ejemplo, pero fuera del menú. ¿Borrarlas de `dev`? (Quedan guardadas en la rama `demo`, commit `7efec53`.)
+1. **Resend**: la `RESEND_API_KEY` ya está y es válida, pero la cuenta **no tiene dominios verificados** y falta `RESEND_FROM`. Mientras tanto Resend solo entrega al correo dueño de la cuenta (desde `onboarding@resend.dev`); al resto falla y queda "Fallido" en `/correos`. Verificar el dominio (registros DNS), poner `RESEND_FROM="RRHH <rrhh@dominio>"` y registrar el webhook.
+2. **Cron** (solo si se despliega en serverless): ver planificador arriba.
+3. **GCS**: crear un bucket privado y una cuenta de servicio con el rol "Storage Object User", configurar `STORAGE_DRIVER=gcs` y `GCS_BUCKET`, y probarlo.
+4. Despliegue + OAuth para conectar claude.ai (web) al MCP.
+5. Fase posterior: llamadas con IA.
+6. Mejoras posibles: fecha límite de postulación editable desde el panel; limpieza de archivos huérfanos en storage; límite de envíos por IP en el formulario público.
 
 ## Notas
 

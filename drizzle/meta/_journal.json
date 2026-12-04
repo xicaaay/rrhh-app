@@ -15,6 +15,13 @@
       "when": 1796337498655,
       "tag": "0001_auth_y_aprobacion",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796398570561,
+      "tag": "0002_reabrir_y_tiempo_por_candidato",
+      "breakpoints": true
     }
   ]
 }

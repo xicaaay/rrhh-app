@@ -7,6 +7,7 @@ import {
   cambiarEtapaAccion,
   notaCandidatoAccion,
   reenviarEnlaceAccion,
+  reprogramarAccion,
   responderConsultaAccion,
 } from "@/app/actions/postulaciones";
 import { claseInput } from "@/components/formularios/campo-pregunta";
@@ -125,7 +126,13 @@ async function Detalle({ params }: Pick<Props, "params">) {
                           {e.fechaLimite && ` · vence ${formatoFecha(e.fechaLimite)}`}
                           {e.entregadaEn && ` · entregada ${formatoFecha(e.entregadaEn)}`}
                           {usados && e.tiempoLimiteMinutos && ` · usó ${usados} de ${e.tiempoLimiteMinutos} min`}
+                          {e.tiempoPropio && ` · ${e.tiempoPropio} min solo para este candidato`}
                         </p>
+                        {e.reabiertaEn && (
+                          <p className="text-xs text-amber-700">
+                            Reabierta {e.vecesReabierta > 1 ? `${e.vecesReabierta} veces, la última ` : ""}el {formatoFecha(e.reabiertaEn)}
+                          </p>
+                        )}
                       </div>
                       <div className="flex items-center gap-2">
                         {e.detalle?.puntajeMaximo && Number(e.detalle.puntajeMaximo) > 0 && (
@@ -178,6 +185,38 @@ async function Detalle({ params }: Pick<Props, "params">) {
                             className={`${claseInput} w-24 py-1.5`}
                           />
                           <BotonEnviar className="rounded-lg bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-60">Calificar</BotonEnviar>
+                        </FormAccion>
+                      </details>
+                    )}
+
+                    {esAdmin && !["descartado", "retirado", "contratado"].includes(p.etapa) && (
+                      <details className="rounded-lg border border-zinc-100 px-3 py-2">
+                        <summary className="cursor-pointer text-sm text-zinc-600">
+                          {["entregada", "calificada", "vencida"].includes(e.estado) ? "Reabrir para el candidato" : "Ajustar plazo y tiempo"}
+                        </summary>
+                        <FormAccion accion={reprogramarAccion} className="mt-3 space-y-3" exito="Listo">
+                          <input type="hidden" name="asignacionId" value={e.asignacionId} />
+                          {["entregada", "calificada", "vencida"].includes(e.estado) && (
+                            <p className="text-xs text-amber-700">
+                              El candidato podrá corregir y volver a enviar (sus respuestas actuales quedan precargadas). El cronómetro empieza de nuevo y la calificación se borra.
+                            </p>
+                          )}
+                          <div className="flex flex-wrap gap-3">
+                            <label className="text-xs text-zinc-600">
+                              Días para entregar (desde hoy)
+                              <input name="dias" type="number" min={1} max={60} defaultValue={e.diasEvaluacion ?? ""} placeholder="Sin límite" className={`${claseInput} mt-1 w-36 py-1.5`} />
+                            </label>
+                            <label className="text-xs text-zinc-600">
+                              Minutos al iniciar
+                              <input name="minutos" type="number" min={1} max={600} defaultValue={e.tiempoPropio ?? ""} placeholder={e.tiempoEvaluacion ? `${e.tiempoEvaluacion} (de la evaluación)` : "Sin cronómetro"} className={`${claseInput} mt-1 w-44 py-1.5`} />
+                            </label>
+                          </div>
+                          <p className="text-[11px] text-zinc-400">Minutos vacío = usar los de la evaluación. Días vacío = sin fecha límite.</p>
+                          <label className="flex items-center gap-2 text-sm text-zinc-700">
+                            <input type="checkbox" name="notificar" defaultChecked className="h-4 w-4 accent-indigo-600" />
+                            Avisar al candidato por correo
+                          </label>
+                          <BotonEnviar>{["entregada", "calificada", "vencida"].includes(e.estado) ? "Reabrir evaluación" : "Guardar plazo"}</BotonEnviar>
                         </FormAccion>
                       </details>
                     )}

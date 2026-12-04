@@ -58,6 +58,7 @@ async function Contenido({ params }: Pick<Props, "params">) {
                 p.tipo === "opcion_unica" || p.tipo === "opcion_multiple"
                   ? (p.opciones ?? []).map((o) => `${correctas.has(o.valor) ? "* " : ""}${o.etiqueta}`).join("\n")
                   : "",
+              valoresOriginales: Object.fromEntries((p.opciones ?? []).map((o) => [o.etiqueta, o.valor])),
               respuestaEsperada: p.tipo === "si_no" ? (typeof p.respuestaCorrecta === "string" ? p.respuestaCorrecta : "") : p.respuestaEsperada ?? "",
               puntaje: String(Number(p.puntaje)),
               obligatoria: p.obligatoria,

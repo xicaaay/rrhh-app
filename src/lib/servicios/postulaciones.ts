@@ -319,20 +319,33 @@ async function postulacionPorToken(token: string) {
   return fila;
 }
 
-/** Marca como vencidas las asignaciones cuya fecha límite pasó sin entrega. */
+/**
+ * Marca como vencidas las asignaciones sin entregar cuya fecha límite pasó, o
+ * cuyo cronómetro se agotó (más la gracia) sin que el candidato enviara.
+ */
 async function marcarVencidas(postulacionId?: string) {
+  const a = s.evaluacionAsignaciones;
   return db
-    .update(s.evaluacionAsignaciones)
+    .update(a)
     .set({ estado: "vencida" })
     .where(
       and(
-        inArray(s.evaluacionAsignaciones.estado, ["enviada", "en_progreso"]),
-        lte(s.evaluacionAsignaciones.fechaLimite, sql`now()`),
-        postulacionId ? eq(s.evaluacionAsignaciones.postulacionId, postulacionId) : undefined,
+        inArray(a.estado, ["enviada", "en_progreso"]),
+        or(
+          lte(a.fechaLimite, sql`now()`),
+          sql`${a.iniciadaEn} + make_interval(mins => coalesce(${a.tiempoLimiteMinutos},
+                (select e.tiempo_limite_minutos from evaluaciones e where e.id = ${a.evaluacionId})))
+              + interval '${sql.raw(String(GRACIA_MS / 60000))} minutes' < now()`,
+        ),
+        postulacionId ? eq(a.postulacionId, postulacionId) : undefined,
       ),
     )
-    .returning({ id: s.evaluacionAsignaciones.id });
+    .returning({ id: a.id });
 }
+
+/** Minutos efectivos: el ajuste por candidato manda sobre el de la evaluación. */
+const minutosDe = (a: { tiempoLimiteMinutos: number | null }, e: { tiempoLimiteMinutos: number | null }) =>
+  a.tiempoLimiteMinutos ?? e.tiempoLimiteMinutos;
 
 export async function obtenerPortal(token: string) {
   const post = await postulacionPorToken(token);
@@ -347,7 +360,8 @@ export async function obtenerPortal(token: string) {
         entregadaEn: s.evaluacionAsignaciones.entregadaEn,
         titulo: s.evaluaciones.titulo,
         tipo: s.evaluaciones.tipo,
-        tiempoLimiteMinutos: s.evaluaciones.tiempoLimiteMinutos,
+        tiempoLimiteMinutos: sql<number | null>`coalesce(${s.evaluacionAsignaciones.tiempoLimiteMinutos}, ${s.evaluaciones.tiempoLimiteMinutos})`,
+        reabiertaEn: s.evaluacionAsignaciones.reabiertaEn,
       })
       .from(s.evaluacionAsignaciones)
       .innerJoin(s.evaluaciones, eq(s.evaluaciones.id, s.evaluacionAsignaciones.evaluacionId))
@@ -393,7 +407,8 @@ function limiteEntrega(a: { fechaLimite: Date | null; iniciadaEn: Date | null },
 /** Evaluación para el candidato: sin respuestas correctas, esperadas ni criterios. */
 export async function obtenerEvaluacionCandidato(token: string, asignacionId: string) {
   const { post, asignacion: a, evaluacion: e } = await asignacionDelCandidato(token, asignacionId);
-  const cronometrada = Boolean(e.tiempoLimiteMinutos);
+  const minutos = minutosDe(a, e);
+  const cronometrada = Boolean(minutos);
   // Un quiz cronometrado no muestra la lectura ni las preguntas hasta que se inicia.
   const visible = !cronometrada || a.iniciadaEn !== null || ["entregada", "calificada"].includes(a.estado);
 
@@ -439,14 +454,15 @@ export async function obtenerEvaluacionCandidato(token: string, asignacionId: st
       iniciadaEn: a.iniciadaEn,
       entregadaEn: a.entregadaEn,
       comentarioCandidato: a.comentarioCandidato,
-      limite: limiteEntrega(a, e.tiempoLimiteMinutos),
+      reabiertaEn: a.reabiertaEn,
+      limite: limiteEntrega(a, minutos),
     },
     evaluacion: {
       titulo: e.titulo,
       tipo: e.tipo,
       instrucciones: e.instrucciones,
       lectura: visible ? e.lectura : null,
-      tiempoLimiteMinutos: e.tiempoLimiteMinutos,
+      tiempoLimiteMinutos: minutos,
       permiteAdjuntos: e.permiteAdjuntos,
     },
     requiereIniciar: cronometrada && a.iniciadaEn === null && ["enviada", "en_progreso"].includes(a.estado),
@@ -480,8 +496,9 @@ export async function entregarEvaluacion(
   if (a.estado !== "enviada" && a.estado !== "en_progreso") {
     throw new ErrorDominio("invalido", a.estado === "vencida" ? "El plazo de esta evaluación venció" : "Esta evaluación ya fue entregada");
   }
-  if (e.tiempoLimiteMinutos && !a.iniciadaEn) throw new ErrorDominio("invalido", "Primero inicia la evaluación");
-  const limite = limiteEntrega(a, e.tiempoLimiteMinutos);
+  const minutos = minutosDe(a, e);
+  if (minutos && !a.iniciadaEn) throw new ErrorDominio("invalido", "Primero inicia la evaluación");
+  const limite = limiteEntrega(a, minutos);
   if (limite && Date.now() > limite.getTime() + GRACIA_MS) {
     await db.update(s.evaluacionAsignaciones).set({ estado: "vencida" }).where(eq(s.evaluacionAsignaciones.id, a.id));
     throw new ErrorDominio("invalido", "El tiempo para responder esta evaluación terminó");
@@ -526,6 +543,8 @@ export async function entregarEvaluacion(
     if (actual.estado !== "enviada" && actual.estado !== "en_progreso") {
       throw new ErrorDominio("invalido", "Esta evaluación ya fue entregada");
     }
+    // Si RRHH la reabrió, la nueva entrega reemplaza las respuestas anteriores.
+    await tx.delete(s.evaluacionRespuestas).where(eq(s.evaluacionRespuestas.asignacionId, a.id));
     for (const f of filas) {
       if (f.valor === null) continue;
       await tx.insert(s.evaluacionRespuestas).values({ asignacionId: a.id, ...f });
@@ -689,7 +708,12 @@ export async function obtenerPostulacion(actor: Actor, postulacionId: string) {
         fechaLimite: a.fechaLimite,
         iniciadaEn: a.iniciadaEn,
         entregadaEn: a.entregadaEn,
-        tiempoLimiteMinutos: e.tiempoLimiteMinutos,
+        tiempoLimiteMinutos: minutosDe(a, e),
+        tiempoEvaluacion: e.tiempoLimiteMinutos,
+        tiempoPropio: a.tiempoLimiteMinutos,
+        diasEvaluacion: e.diasParaEntregar,
+        reabiertaEn: a.reabiertaEn,
+        vecesReabierta: a.vecesReabierta,
       };
       if (!admin) return { ...base, detalle: null };
       const [respuestas, archivos] = await Promise.all([
@@ -843,6 +867,103 @@ export async function asignarEvaluacion(actor: Actor, postulacionId: string, eva
   return { asignacionId: asignacion.id, fechaLimite };
 }
 
+export const AjustePlazoSchema = z.object({
+  /** Días desde ahora para la nueva fecha límite; null = sin fecha límite; undefined = sin cambio. */
+  dias: z.number().int().min(1).max(60).nullable().optional(),
+  /** Minutos para este candidato; null = usar los de la evaluación; undefined = sin cambio. */
+  minutos: z.number().int().min(1).max(600).nullable().optional(),
+  notificar: z.boolean().default(true),
+});
+
+/**
+ * RRHH ajusta el plazo de una evaluación asignada. Si ya estaba entregada,
+ * calificada o vencida, además la REABRE: el candidato puede volver a
+ * responderla (con sus respuestas anteriores precargadas) y el cronómetro
+ * empieza de nuevo. Mientras no la reabra RRHH, una entrega no se puede cambiar.
+ */
+export async function reprogramarAsignacion(
+  actor: Actor,
+  asignacionId: string,
+  input: z.input<typeof AjustePlazoSchema>,
+  canal: Canal = "panel",
+) {
+  soloAdmin(actor);
+  const d = validar(AjustePlazoSchema, input);
+  const [fila] = await db
+    .select({ asignacion: s.evaluacionAsignaciones, evaluacion: s.evaluaciones })
+    .from(s.evaluacionAsignaciones)
+    .innerJoin(s.evaluaciones, eq(s.evaluaciones.id, s.evaluacionAsignaciones.evaluacionId))
+    .where(eq(s.evaluacionAsignaciones.id, asignacionId))
+    .limit(1);
+  if (!fila) throw new ErrorDominio("no_encontrado", "Evaluación no encontrada");
+  const { asignacion: a, evaluacion: e } = fila;
+  const { postulacion: p, candidato, plaza } = await postulacionVisible(actor, a.postulacionId);
+  if (["descartado", "retirado", "contratado"].includes(p.etapa)) {
+    throw new ErrorDominio("invalido", "El candidato ya no está en proceso");
+  }
+
+  const reabrir = ["entregada", "calificada", "vencida"].includes(a.estado);
+  const ahora = new Date();
+  const dias = d.dias === undefined ? (reabrir ? e.diasParaEntregar : undefined) : d.dias;
+  const fechaLimite = dias === undefined ? a.fechaLimite : dias === null ? null : new Date(ahora.getTime() + dias * 86_400_000);
+  const minutosPropios = d.minutos === undefined ? a.tiempoLimiteMinutos : d.minutos;
+
+  // Un quiz cronometrado ya iniciado y sin entregar: el nuevo tiempo cuenta desde ahora.
+  const reiniciarCronometro = reabrir || (minutosPropios !== a.tiempoLimiteMinutos && a.estado === "en_progreso");
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(s.evaluacionAsignaciones)
+      .set({
+        fechaLimite,
+        tiempoLimiteMinutos: minutosPropios,
+        ...(reiniciarCronometro && { iniciadaEn: null, estado: "enviada" as const }),
+        ...(reabrir && {
+          entregadaEn: null,
+          puntajeObtenido: null,
+          puntajeMaximo: null,
+          calificadaPorId: null,
+          enviadaEn: ahora,
+          reabiertaEn: ahora,
+          vecesReabierta: a.vecesReabierta + 1,
+        }),
+      })
+      .where(eq(s.evaluacionAsignaciones.id, asignacionId));
+    if (reabrir && p.etapa === "evaluacion_completada") {
+      await tx.update(s.postulaciones).set({ etapa: "evaluacion_enviada" }).where(eq(s.postulaciones.id, p.id));
+    }
+    await auditar(tx, actor.id, canal, reabrir ? "reabrir_evaluacion" : "ajustar_plazo", "evaluacion_asignacion", asignacionId, {
+      postulacionId: p.id,
+      estadoAnterior: a.estado,
+      puntajeAnterior: a.puntajeObtenido,
+      fechaLimite,
+      minutos: minutosPropios,
+    });
+  });
+
+  if (d.notificar) {
+    const formato = (f: Date) =>
+      new Intl.DateTimeFormat("es-GT", { dateStyle: "full", timeStyle: "short", timeZone: "America/Guatemala" }).format(f);
+    const minutos = minutosPropios ?? e.tiempoLimiteMinutos;
+    await enviarCorreo({
+      tipo: "invitacion_evaluacion",
+      para: candidato.email,
+      asunto: reabrir ? `Puedes volver a responder: ${e.titulo}` : `Nuevo plazo para tu evaluación: ${e.titulo}`,
+      titulo: `Hola, ${candidato.nombre.split(" ")[0]}`,
+      parrafos: [
+        reabrir
+          ? `Habilitamos de nuevo la evaluación "${e.titulo}" de la plaza "${plaza.titulo}". Tus respuestas anteriores quedan precargadas para que las revises y la envíes otra vez.`
+          : `Actualizamos el plazo de la evaluación "${e.titulo}" de la plaza "${plaza.titulo}".`,
+        fechaLimite ? `Tienes hasta el ${formato(fechaLimite)} para enviarla.` : "No tiene fecha límite.",
+        ...(minutos ? [`Una vez que la inicies tendrás ${minutos} minutos para responderla.`] : []),
+      ],
+      boton: { texto: "Abrir evaluación", url: `${urlPortal(p.id)}/evaluacion/${asignacionId}` },
+      refs: { plazaId: plaza.id, postulacionId: p.id, asignacionId },
+    });
+  }
+  return { reabierta: reabrir, fechaLimite, minutos: minutosPropios ?? e.tiempoLimiteMinutos };
+}
+
 export async function calificarAsignacion(actor: Actor, asignacionId: string, puntaje: number, canal: Canal = "panel") {
   soloAdmin(actor);
   const [a] = await db.select().from(s.evaluacionAsignaciones).where(eq(s.evaluacionAsignaciones.id, asignacionId)).limit(1);
@@ -961,49 +1082,76 @@ export async function listarPostulaciones(actor: Actor, filtros: { etapa?: Etapa
 
 // ─── Tareas programadas ────────────────────────────────────────────────────
 
+/** Avisos antes de la fecha límite: [horas antes, ventana mínima total en horas para que tenga sentido]. */
+const RECORDATORIOS: { horas: number; ventanaMinima: number }[] = [
+  { horas: 24, ventanaMinima: 36 },
+  { horas: 2, ventanaMinima: 4 },
+];
+
 /**
- * Marca vencidas y envía un recordatorio a quienes tienen una evaluación que
- * vence en menos de 24 h (una sola vez por asignación).
+ * Marca vencidas y recuerda a los candidatos que no han entregado: un aviso
+ * 24 h antes y otro 2 h antes de la fecha límite (cada uno una sola vez desde
+ * el último envío o reapertura). Lo ejecuta el planificador interno
+ * (src/instrumentation.ts) o el cron externo /api/cron/recordatorios.
  */
 export async function procesarRecordatorios() {
   const vencidas = await marcarVencidas();
-  const proximas = await db
+  const a = s.evaluacionAsignaciones;
+  const pendientes = await db
     .select({
-      asignacionId: s.evaluacionAsignaciones.id,
-      postulacionId: s.evaluacionAsignaciones.postulacionId,
-      fechaLimite: s.evaluacionAsignaciones.fechaLimite,
+      asignacionId: a.id,
+      postulacionId: a.postulacionId,
+      fechaLimite: a.fechaLimite,
+      enviadaEn: a.enviadaEn,
+      estado: a.estado,
       titulo: s.evaluaciones.titulo,
       candidato: s.candidatos.nombre,
       email: s.candidatos.email,
       plazaId: s.plazas.id,
       plaza: s.plazas.titulo,
+      ultimoAviso: sql<string | null>`(select max(c.creado_en) from correos c where c.asignacion_id = ${a.id}
+        and c.tipo = 'recordatorio_evaluacion' and c.creado_en >= ${a.enviadaEn})`,
     })
-    .from(s.evaluacionAsignaciones)
-    .innerJoin(s.evaluaciones, eq(s.evaluaciones.id, s.evaluacionAsignaciones.evaluacionId))
-    .innerJoin(s.postulaciones, eq(s.postulaciones.id, s.evaluacionAsignaciones.postulacionId))
+    .from(a)
+    .innerJoin(s.evaluaciones, eq(s.evaluaciones.id, a.evaluacionId))
+    .innerJoin(s.postulaciones, eq(s.postulaciones.id, a.postulacionId))
     .innerJoin(s.candidatos, eq(s.candidatos.id, s.postulaciones.candidatoId))
     .innerJoin(s.plazas, eq(s.plazas.id, s.postulaciones.plazaId))
     .where(
       and(
-        inArray(s.evaluacionAsignaciones.estado, ["enviada", "en_progreso"]),
-        gt(s.evaluacionAsignaciones.fechaLimite, sql`now()`),
-        lte(s.evaluacionAsignaciones.fechaLimite, sql`now() + interval '24 hours'`),
-        sql`not exists (select 1 from correos c where c.asignacion_id = ${s.evaluacionAsignaciones.id} and c.tipo = 'recordatorio_evaluacion')`,
+        inArray(a.estado, ["enviada", "en_progreso"]),
+        gt(a.fechaLimite, sql`now()`),
+        lte(a.fechaLimite, sql`now() + interval '24 hours'`),
+        sql`${s.postulaciones.etapa} not in ('descartado', 'retirado', 'contratado')`,
       ),
     );
 
-  for (const r of proximas) {
+  const formato = (f: Date) =>
+    new Intl.DateTimeFormat("es-GT", { dateStyle: "full", timeStyle: "short", timeZone: "America/Guatemala" }).format(f);
+  let enviados = 0;
+  for (const r of pendientes) {
+    const restanteH = (r.fechaLimite!.getTime() - Date.now()) / 3_600_000;
+    const ventanaH = (r.fechaLimite!.getTime() - (r.enviadaEn ?? new Date()).getTime()) / 3_600_000;
+    // El aviso más cercano que ya "toca"; se envía si no hubo otro desde que empezó su ventana.
+    const umbral = RECORDATORIOS.filter((x) => ventanaH >= x.ventanaMinima && restanteH <= x.horas).at(-1);
+    if (!umbral) continue;
+    const inicioUmbral = r.fechaLimite!.getTime() - umbral.horas * 3_600_000;
+    if (r.ultimoAviso && new Date(r.ultimoAviso).getTime() >= inicioUmbral) continue;
+
+    const horas = Math.max(1, Math.round(restanteH));
     await enviarCorreo({
       tipo: "recordatorio_evaluacion",
       para: r.email,
-      asunto: `Recordatorio: tu evaluación vence pronto (${r.plaza})`,
+      asunto: `Recordatorio: tu evaluación vence en ${horas} hora${horas === 1 ? "" : "s"} (${r.plaza})`,
       titulo: `Hola, ${r.candidato.split(" ")[0]}`,
       parrafos: [
-        `Te recordamos que la evaluación "${r.titulo}" vence el ${new Intl.DateTimeFormat("es-GT", { dateStyle: "full", timeStyle: "short", timeZone: "America/Guatemala" }).format(r.fechaLimite!)}.`,
+        `Aún no recibimos tu evaluación "${r.titulo}" para la plaza "${r.plaza}".`,
+        `Vence el ${formato(r.fechaLimite!)}. ${r.estado === "en_progreso" ? "Ya la iniciaste: no olvides enviarla." : "Si ya tienes un momento disponible, ¡es buen momento para hacerla!"}`,
       ],
       boton: { texto: "Abrir evaluación", url: `${urlPortal(r.postulacionId)}/evaluacion/${r.asignacionId}` },
       refs: { plazaId: r.plazaId, postulacionId: r.postulacionId, asignacionId: r.asignacionId },
     });
+    enviados++;
   }
-  return { vencidas: vencidas.length, recordatorios: proximas.length };
+  return { vencidas: vencidas.length, recordatorios: enviados };
 }

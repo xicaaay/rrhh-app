@@ -50,11 +50,17 @@ async function Evaluacion({ params }: Pick<Props, "params">) {
         </section>
       )}
 
+      {abierta && a.reabiertaEn && (
+        <div className="rounded-xl bg-sky-50 p-4 text-sm text-sky-800">
+          RRHH habilitó de nuevo esta evaluación. Tus respuestas anteriores están precargadas: revísalas y vuelve a enviarla.
+        </div>
+      )}
+
       {!abierta && (
         <div className={`rounded-xl p-4 text-sm ${a.estado === "vencida" ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-800"}`}>
           {a.estado === "vencida"
-            ? "El plazo para responder esta evaluación terminó. Si crees que es un error, escríbenos desde tu postulación."
-            : `Recibimos tu evaluación${a.entregadaEn ? ` el ${formatoFecha(a.entregadaEn)}` : ""}. ¡Gracias!`}
+            ? "El plazo para responder esta evaluación terminó. Si necesitas más tiempo, escríbenos desde tu postulación."
+            : `Recibimos tu evaluación${a.entregadaEn ? ` el ${formatoFecha(a.entregadaEn)}` : ""}. Ya no se puede modificar; si necesitas corregir algo, escríbenos desde tu postulación.`}
         </div>
       )}
 
@@ -99,6 +105,8 @@ async function Evaluacion({ params }: Pick<Props, "params">) {
               permiteAdjuntos={e.permiteAdjuntos}
               limite={a.limite?.toISOString() ?? null}
               cronometrada={Boolean(e.tiempoLimiteMinutos)}
+              respuestasPrevias={Object.fromEntries(respuestas)}
+              archivosPrevios={d.entregados}
             />
           ) : (
             d.preguntas.length > 0 && (

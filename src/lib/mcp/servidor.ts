@@ -406,6 +406,24 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
   );
 
   server.registerTool(
+    "reprogramar_evaluacion",
+    {
+      title: "Ajustar plazo o reabrir una evaluación",
+      description:
+        "Cambia los días para entregar (desde hoy) y/o los minutos del cronómetro de una evaluación ya enviada a un candidato. " +
+        "Si ya estaba entregada, calificada o vencida, la REABRE para que el candidato la corrija y la envíe de nuevo " +
+        "(se borra la calificación). Una entrega no se puede modificar a menos que RRHH la reabra. Confirma con el usuario antes.",
+      inputSchema: {
+        asignacionId: z.string().describe("Id de la evaluación asignada (ver_candidato → evaluaciones[].asignacionId)"),
+        dias: z.number().int().nullable().optional().describe("Días desde hoy; null = sin fecha límite; omitir = sin cambio"),
+        minutos: z.number().int().nullable().optional().describe("Minutos para este candidato; null = los de la evaluación; omitir = sin cambio"),
+        notificar: z.boolean().optional().describe("Enviar correo al candidato (por defecto sí)"),
+      },
+    },
+    ({ asignacionId, ...ajuste }) => ejecutar(() => Po.reprogramarAsignacion(actor, asignacionId, ajuste, CANAL)),
+  );
+
+  server.registerTool(
     "cambiar_etapa_candidato",
     {
       title: "Cambiar la etapa de un candidato",

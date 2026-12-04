@@ -59,3 +59,19 @@ export async function notaCandidatoAccion(_p: ResultadoAccion, fd: FormData) {
     agregarNotaInterna(actor, texto(fd, "plazaId"), texto(fd, "contenido"), { postulacionId: texto(fd, "postulacionId") }),
   );
 }
+
+/** Ajusta días/minutos de una evaluación asignada; si ya estaba entregada o vencida, la reabre. */
+export async function reprogramarAccion(_p: ResultadoAccion, fd: FormData) {
+  const { actor } = await getActor();
+  const num = (k: string) => {
+    const v = texto(fd, k);
+    return v === "" ? null : Number(v);
+  };
+  return ejecutar(() =>
+    Po.reprogramarAsignacion(actor, texto(fd, "asignacionId"), {
+      dias: num("dias"),
+      minutos: num("minutos"),
+      notificar: fd.get("notificar") === "on",
+    }),
+  );
+}
