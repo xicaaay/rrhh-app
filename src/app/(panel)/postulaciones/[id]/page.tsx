@@ -4,7 +4,6 @@ import { Suspense } from "react";
 import {
   asignarEvaluacionAccion,
   calificarAccion,
-  cambiarEtapaAccion,
   notaCandidatoAccion,
   reenviarEnlaceAccion,
   reprogramarAccion,
@@ -13,12 +12,12 @@ import {
 import { claseInput } from "@/components/formularios/campo-pregunta";
 import { BotonEnviar, FormAccion } from "@/components/form-accion";
 import { Cargando, EtapaPostulacionBadge } from "@/components/plazas/badges";
+import { EtapaForm } from "@/components/postulaciones/etapa-form";
 import { Card, Pill, Puntaje } from "@/components/ui";
 import { getActor } from "@/lib/auth/dal";
 import {
   ESTADO_ASIGNACION,
   ESTADO_CORREO,
-  ETAPA_POSTULACION,
   TIPO_CORREO,
   TIPO_EVALUACION,
   formatearValor,
@@ -175,7 +174,7 @@ async function Detalle({ params }: Pick<Props, "params">) {
                         {e.detalle.criteriosCalificacion && (
                           <p className="mt-2 rounded bg-zinc-100 px-2 py-1 text-xs text-zinc-600">Criterios: {e.detalle.criteriosCalificacion}</p>
                         )}
-                        <FormAccion accion={calificarAccion} className="mt-3 flex flex-wrap items-center gap-2" exito="Calificación guardada">
+                        {esAdmin && <FormAccion accion={calificarAccion} className="mt-3 flex flex-wrap items-center gap-2" exito="Calificación guardada">
                           <input type="hidden" name="asignacionId" value={e.asignacionId} />
                           <label className="text-xs text-zinc-600">Puntaje final</label>
                           <input
@@ -185,7 +184,7 @@ async function Detalle({ params }: Pick<Props, "params">) {
                             className={`${claseInput} w-24 py-1.5`}
                           />
                           <BotonEnviar className="rounded-lg bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-60">Calificar</BotonEnviar>
-                        </FormAccion>
+                        </FormAccion>}
                       </details>
                     )}
 
@@ -276,18 +275,7 @@ async function Detalle({ params }: Pick<Props, "params">) {
           {esAdmin && (
             <Card className="p-5">
               <h2 className="mb-3 text-sm font-semibold">Etapa del candidato</h2>
-              <FormAccion accion={cambiarEtapaAccion} className="space-y-3" exito="Etapa actualizada">
-                <input type="hidden" name="postulacionId" value={p.id} />
-                <select name="etapa" defaultValue={p.etapa} className={claseInput}>
-                  {Object.entries(ETAPA_POSTULACION).map(([v, i]) => <option key={v} value={v}>{i.label}</option>)}
-                </select>
-                <label className="flex items-center gap-2 text-sm text-zinc-700">
-                  <input type="checkbox" name="notificar" defaultChecked className="h-4 w-4 accent-indigo-600" />
-                  Avisar al candidato por correo
-                </label>
-                <textarea name="mensaje" rows={2} placeholder="Mensaje personalizado (opcional)" className={claseInput} />
-                <BotonEnviar>Guardar etapa</BotonEnviar>
-              </FormAccion>
+              <EtapaForm postulacionId={p.id} etapaActual={p.etapa} />
             </Card>
           )}
 

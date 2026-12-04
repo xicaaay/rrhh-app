@@ -41,7 +41,9 @@ const si_no = [
   { valor: "no", etiqueta: "No" },
 ];
 
+/** Preguntas base del sistema: fijas (sistema = true). RRHH agrega las demás desde el panel. */
 const PREGUNTAS_BASE: (typeof s.preguntasBase.$inferInsert)[] = [
+  { clave: "dpi", texto: "Número de DPI (CUI)", ayuda: "13 dígitos, tal como aparece en tu DPI.", tipo: "texto_corto", orden: 0 },
   { clave: "posee_vehiculo", texto: "¿Posee vehículo?", tipo: "si_no", opciones: si_no, orden: 1 },
   { clave: "zona_residencial", texto: "¿En qué zona reside?", ayuda: "Zona y municipio.", tipo: "texto_corto", orden: 2 },
   { clave: "cv", texto: "Adjunte su CV", ayuda: "PDF o Word, máximo 10 MB.", tipo: "archivo", orden: 3 },
@@ -92,10 +94,10 @@ async function main() {
     for (const p of PREGUNTAS_BASE) {
       await tx
         .insert(s.preguntasBase)
-        .values(p)
+        .values({ ...p, sistema: true })
         .onConflictDoUpdate({
           target: s.preguntasBase.clave,
-          set: { texto: p.texto, ayuda: p.ayuda, tipo: p.tipo, opciones: p.opciones, orden: p.orden },
+          set: { texto: p.texto, ayuda: p.ayuda, tipo: p.tipo, opciones: p.opciones, orden: p.orden, sistema: true },
         });
     }
 

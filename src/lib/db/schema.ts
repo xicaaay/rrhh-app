@@ -116,6 +116,7 @@ export const tipoCorreo = pgEnum("tipo_correo", [
   "actualizacion_estado",
   "respuesta_consulta",
   "notificacion_solicitud", // avisos internos al solicitante / RRHH
+  "cierre_plaza", // aviso a postulantes en proceso cuando la plaza se cubre o cancela
   "otro",
 ]);
 
@@ -278,6 +279,10 @@ export const plazas = pgTable(
 
     // Gestión RRHH
     fechaLimitePostulacion: timestamp("fecha_limite_postulacion", { withTimezone: true }),
+    /** Etiquetas internas (no públicas): URGENTE, BACKUP… */
+    etiquetas: jsonb("etiquetas").$type<string[]>().notNull().default([]),
+    /** Mensaje para los postulantes cuando la plaza se cubre o cancela. */
+    mensajeCierre: text("mensaje_cierre"),
     publicadaEn: timestamp("publicada_en", { withTimezone: true }),
     cerradaEn: timestamp("cerrada_en", { withTimezone: true }),
     eliminadaEn: timestamp("eliminada_en", { withTimezone: true }),
@@ -367,6 +372,8 @@ export const preguntasBase = pgTable("preguntas_base", {
   obligatoria: boolean("obligatoria").notNull().default(true),
   orden: integer("orden").notNull().default(0),
   activa: boolean("activa").notNull().default(true),
+  /** Del sistema: fijas, nadie las edita ni las quita. Las demás las administra RRHH. */
+  sistema: boolean("sistema").notNull().default(false),
   creadoEn: creadoEn(),
   actualizadoEn: actualizadoEn(),
 });

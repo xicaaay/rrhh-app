@@ -9,7 +9,7 @@ npm install
 npm run db:up        # Postgres 17 en Docker (contenedor rrhh-postgres, puerto 5435)
 npm run db:migrate
 npm run db:seed
-npm run dev          # http://localhost:3000
+npm run dev          # http://localhost:3002
 ```
 
 Otros: `npm run db:studio` (ver datos), `npm run db:reset` (borra y reconstruye todo), `npm run db:generate -- --name <nombre>` (nueva migración tras cambiar el esquema).
@@ -62,7 +62,10 @@ Estados de plaza: `borrador → solicitada → (en_revision ↔ solicitada) → 
 ### Servidor MCP
 
 - Endpoint `POST /api/mcp` (Streamable HTTP, sin estado), auth `Authorization: Bearer rrhh_…`. Tokens en `/conectar-claude`.
-- Solicitante: `catalogo`, `crear_plaza`, `listar_plazas`, `ver_plaza`, `editar_plaza`, `cambiar_estado_plaza`, `listar_candidatos`.
+- `/conectar-claude`: al generar el token se muestran cuatro métodos con el token ya puesto: **conector personalizado de la app de Claude** (paso a paso: URL, nombre, "Clave de API"; requiere URL pública https), comando `claude mcp add`, `.mcp.json` y `claude_desktop_config.json` con `mcp-remote`. Botón **Confirmar** oculta token e instrucciones. El paso 2 muestra lo mismo con `<tu token>`.
+- El endpoint acepta el token en `Authorization: Bearer …`, `Authorization: …` o `x-api-key` / `api-key` / `x-api-token` / `x-auth-token`.
+- Pendiente: probar el conector personalizado de la app de Claude una vez desplegado (no se puede contra localhost).
+- Solicitante: `catalogo`, `crear_plaza`, `listar_plazas`, `ver_plaza`, `editar_plaza`, `duplicar_plaza`, `cambiar_estado_plaza`, `listar_candidatos`, y para sus plazas `ver_configuracion_plaza`, `agregar_pregunta_formulario`, `guardar_evaluacion`.
 - RRHH además: `eliminar_plaza`, `agregar_nota_interna`, `buscar_candidatos`, `expediente_candidato`, `guardar_analisis_candidato`, `ver_configuracion_plaza`, `agregar_pregunta_formulario`, `guardar_evaluacion`, `ver_candidato`, `enviar_evaluacion`, `cambiar_etapa_candidato`, `responder_duda_candidato`.
 - Para claude.ai (web) haría falta OAuth: pendiente para cuando esté desplegado.
 
@@ -87,14 +90,37 @@ Estados de plaza: `borrador → solicitada → (en_revision ↔ solicitada) → 
 - Recordatorios a quien no ha entregado: 24 h antes (si el plazo total es ≥ 36 h) y 2 h antes (si es ≥ 4 h), cada uno una sola vez por envío/reapertura.
 - Planificador interno (`src/instrumentation.ts` → `src/lib/planificador.ts`): procesa vencimientos y recordatorios cada 10 min mientras el servidor esté encendido. En hosting serverless: `PLANIFICADOR_INTERNO=false` y llamar al cron externo `GET /api/cron/recordatorios` con `Authorization: Bearer <CRON_SECRET>`.
 
+- Configurado: dominio `code.com.gt` verificado en Resend; remitente `Reclutamiento Code <reclutamiento@code.com.gt>`; respuestas (`RESEND_REPLY_TO`) a un buzón real mientras no exista `reclutamiento@`.
+- Logo de Code en panel, login, portal público y correos (en correos solo si `APP_URL` es https). Color de marca `#7301D8`.
+
+### Preguntas base (`/preguntas-base`, solo RRHH)
+
+- Las 8 del sistema (`sistema = true`: DPI, vehículo, zona, CV, pretensión, experiencia, disponibilidad, horario) son fijas: no se editan, desactivan ni borran.
+- RRHH agrega las suyas (también por MCP: `listar_preguntas_base`, `agregar_pregunta_base`, `activar_pregunta_base`). Con respuestas no se borran ni cambian tipo/opciones: se desactivan.
+- DPI (`clave = "dpi"`): 13 dígitos, departamento 01–22; se guarda como `0000 00000 0000`. Solo lo ve RRHH en el panel; no se muestra al solicitante ni se envía a la IA (MCP / expediente).
+
+### Duplicar y reabrir plazas
+
+- **Duplicar** (botón en el detalle; MCP `duplicar_plaza`): crea una plaza nueva en borrador copiando datos, preguntas propias y evaluaciones activas (preguntas, respuestas correctas y adjuntos compartidos); no copia candidatos. RRHH duplica cualquiera; el solicitante, las suyas de su área. Lleva a editar la copia con aviso; desde ahí "Guardar y enviar a RRHH".
+- **Reabrir** (solo RRHH): `cubierta → publicada` ("Reabrir y publicar"). Conserva los candidatos, limpia `cerrada_en` y una fecha límite vencida. Para la contratación que se cayó; para una nueva, duplicar.
+
+### Roles, cierre, etiquetas y etapas (migración 0004)
+
+- **RRHH crea plazas directo** (no "solicita"): "Crear y publicar", "Crear sin publicar" (queda aprobada) o borrador. MCP `crear_plaza`/`duplicar_plaza` con `publicar`.
+- **El solicitante configura sus plazas**: preguntas extra y evaluaciones de las plazas que solicitó (panel y MCP), y ve respuestas y puntajes de evaluaciones de sus candidatos. Enviar evaluaciones, calificar y mover etapas sigue siendo de RRHH. Nunca ve IA, notas, correos ni DPI.
+- **Cierre de plaza** (cubierta/cancelada): mensaje para postulantes (`plazas.mensaje_cierre`, texto sugerido editable) que se muestra en `/empleos/[codigo]` y en el portal de quien sigue en proceso; casilla (marcada por defecto) para enviarlo por correo (`cierre_plaza`) a quienes no están contratados/descartados/retirados. Reabrir lo borra.
+- **Etiquetas internas** (`plazas.etiquetas`): URGENTE, BACKUP, REEMPLAZO, NUEVO PUESTO, TEMPORAL u otras (máx. 6). Se ven en lista y detalle; no las ve el candidato.
+- **Filtros en `/plazas`**: estado, área (RRHH) y etiqueta, combinables.
+- **Etapa del candidato**: mensaje sugerido por etapa (editable) y corregido el selector que volvía a la etapa anterior tras guardar.
+
 ## Pendiente (en orden sugerido)
 
-1. **Resend**: la `RESEND_API_KEY` ya está y es válida, pero la cuenta **no tiene dominios verificados** y falta `RESEND_FROM`. Mientras tanto Resend solo entrega al correo dueño de la cuenta (desde `onboarding@resend.dev`); al resto falla y queda "Fallido" en `/correos`. Verificar el dominio (registros DNS), poner `RESEND_FROM="RRHH <rrhh@dominio>"` y registrar el webhook.
+1. **Resend**: registrar el webhook cuando haya URL pública (`/api/webhooks/resend` + `RESEND_WEBHOOK_SECRET`). Crear el buzón real para respuestas y cambiar `RESEND_REPLY_TO`.
 2. **Cron** (solo si se despliega en serverless): ver planificador arriba.
 3. **GCS**: crear un bucket privado y una cuenta de servicio con el rol "Storage Object User", configurar `STORAGE_DRIVER=gcs` y `GCS_BUCKET`, y probarlo.
 4. Despliegue + OAuth para conectar claude.ai (web) al MCP.
 5. Fase posterior: llamadas con IA.
-6. Mejoras posibles: fecha límite de postulación editable desde el panel; limpieza de archivos huérfanos en storage; límite de envíos por IP en el formulario público.
+6. Mejoras posibles: fecha límite de postulación editable desde el panel; limpieza de archivos huérfanos en storage; límite de envíos por IP en el formulario público; usar el DPI para detectar postulaciones duplicadas con otro correo.
 
 ## Notas
 

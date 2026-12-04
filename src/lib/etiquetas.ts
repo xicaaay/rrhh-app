@@ -109,6 +109,7 @@ export const TIPO_CORREO: Record<TipoCorreo, string> = {
   actualizacion_estado: "Actualización al candidato",
   respuesta_consulta: "Respuesta a consulta",
   notificacion_solicitud: "Aviso interno",
+  cierre_plaza: "Cierre de plaza",
   otro: "Otro",
 };
 
@@ -130,3 +131,36 @@ export function formatearValor(valor: unknown, opciones?: { valor: string; etiqu
 
 export const formatoTamano = (bytes: number) =>
   bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+/** Correo por defecto al mover a un candidato de etapa (RRHH puede reemplazarlo). Sin texto = no se avisa. */
+export const MENSAJE_ETAPA: Partial<Record<EtapaPostulacion, string>> = {
+  en_revision: "Tu postulación está siendo revisada por nuestro equipo.",
+  evaluacion_completada: "Recibimos tu evaluación. Nuestro equipo la revisará y te contaremos los siguientes pasos.",
+  entrevista: "¡Buenas noticias! Queremos conocerte en una entrevista. Te contactaremos para coordinar el horario.",
+  oferta: "¡Felicidades! Avanzaste a la etapa de oferta. Pronto te contactaremos con los detalles.",
+  contratado: "¡Bienvenido/a al equipo! Pronto recibirás los siguientes pasos para tu ingreso.",
+  descartado:
+    "Agradecemos mucho tu tiempo e interés. En esta ocasión decidimos continuar con otros perfiles. Guardaremos tus datos para futuras oportunidades.",
+};
+
+/** Mensaje sugerido a los postulantes cuando la plaza se cubre o se cancela. */
+export const MENSAJE_CIERRE: Record<"cubierta" | "cancelada", string> = {
+  cubierta:
+    "Gracias por tu interés y por el tiempo que dedicaste al proceso. Esta plaza ya fue cubierta. Guardaremos tu perfil y te tendremos en cuenta para futuras oportunidades.",
+  cancelada:
+    "Gracias por tu interés. Por cambios internos esta plaza se cerró y no continuará el proceso. Guardaremos tu perfil para futuras oportunidades.",
+};
+
+/** Etiquetas internas sugeridas para plazas (también se aceptan otras). */
+export const ETIQUETAS_SUGERIDAS = ["URGENTE", "BACKUP", "REEMPLAZO", "NUEVO PUESTO", "TEMPORAL"] as const;
+
+export const claseEtiqueta = (e: string) =>
+  e === "URGENTE"
+    ? "bg-rose-50 text-rose-700 ring-rose-200"
+    : e === "BACKUP"
+      ? "bg-zinc-100 text-zinc-700 ring-zinc-300"
+      : "bg-violet-50 text-violet-700 ring-violet-200";
+
+/** "urgente, Backup" → ["URGENTE", "BACKUP"]: mayúsculas, sin repetidos, máx. 6 de 24 caracteres. */
+export const normalizarEtiquetas = (lista: string[]) =>
+  [...new Set(lista.map((e) => e.trim().toUpperCase().replace(/\s+/g, " ").slice(0, 24)).filter(Boolean))].slice(0, 6);

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { Pill } from "@/components/ui";
-import { ESTADO_ASIGNACION, TIPO_EVALUACION, formatoFecha } from "@/lib/etiquetas";
+import { ESTADO_ASIGNACION, MENSAJE_CIERRE, TIPO_EVALUACION, formatoFecha } from "@/lib/etiquetas";
 import { ErrorDominio } from "@/lib/servicios/plazas";
 import { obtenerPortal, type EtapaPostulacion } from "@/lib/servicios/postulaciones";
 import { FormularioConsulta } from "./consulta";
@@ -40,6 +40,11 @@ async function Portal({ params }: Pick<PageProps<"/portal/[token]">, "params">) 
   }
   const { postulacion: p, asignaciones, consultas } = datos;
   const etapa = ETAPA_CANDIDATO[p.etapa];
+  // Plaza cerrada y candidato sin respuesta final: se le muestra el mensaje de cierre.
+  const cierre =
+    (p.plazaEstado === "cubierta" || p.plazaEstado === "cancelada") && !["contratado", "descartado", "retirado"].includes(p.etapa)
+      ? (p.plazaMensajeCierre ?? MENSAJE_CIERRE[p.plazaEstado])
+      : null;
 
   return (
     <div className="space-y-6">
@@ -49,6 +54,13 @@ async function Portal({ params }: Pick<PageProps<"/portal/[token]">, "params">) 
         <p className="mt-1 text-xs text-zinc-400">{p.plazaCodigo} · postulación enviada el {formatoFecha(p.aplicoEn)}</p>
       </div>
 
+      {cierre ? (
+        <section className="rounded-xl border border-zinc-200 bg-white p-5">
+          <h2 className="text-sm font-semibold">{p.plazaEstado === "cubierta" ? "La plaza ya fue cubierta" : "La plaza se cerró"}</h2>
+          <p className="mt-1 whitespace-pre-line text-sm text-zinc-600">{cierre}</p>
+          <Link href="/empleos" className="mt-3 inline-block text-sm font-medium text-indigo-700 hover:underline">Ver otras plazas abiertas →</Link>
+        </section>
+      ) : (
       <section className="rounded-xl border border-zinc-200 bg-white p-5">
         <h2 className="text-sm font-semibold">{etapa.titulo}</h2>
         <p className="mt-1 text-sm text-zinc-600">{etapa.texto}</p>
@@ -63,6 +75,7 @@ async function Portal({ params }: Pick<PageProps<"/portal/[token]">, "params">) 
           </ol>
         )}
       </section>
+      )}
 
       <section className="rounded-xl border border-zinc-200 bg-white">
         <h2 className="border-b border-zinc-100 px-5 py-3 text-sm font-semibold">Evaluaciones</h2>

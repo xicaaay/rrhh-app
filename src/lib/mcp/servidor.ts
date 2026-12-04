@@ -6,12 +6,15 @@
 import "server-only";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { appUrl } from "@/lib/auth/enlace-candidato";
 import { z } from "zod";
 import { schema as s } from "@/lib/db/tipos";
 import * as C from "@/lib/servicios/candidatos";
 import * as Cf from "@/lib/servicios/configuracion-plaza";
 import * as Po from "@/lib/servicios/postulaciones";
 import * as P from "@/lib/servicios/plazas";
+import * as PB from "@/lib/servicios/preguntas-base";
+import { opcionesDeLineas } from "@/lib/slug";
 
 const CANAL = "claude_mcp" as const;
 
@@ -35,10 +38,14 @@ async function ejecutar(fn: () => Promise<unknown>): Promise<CallToolResult> {
   }
 }
 
-const urlPlaza = (id: string) => `${process.env.APP_URL ?? "http://localhost:3000"}/plazas/${id}`;
+const urlPlaza = (id: string) => `${appUrl()}/plazas/${id}`;
 
 const refPlaza = z.string().describe('Código de la plaza (ej. "PLZ-0001") o su id');
 const lista = z.array(z.string()).optional();
+const etiquetas = z
+  .array(z.string())
+  .optional()
+  .describe('Etiquetas internas (no las ve el candidato), p. ej. ["URGENTE"], ["BACKUP"], ["REEMPLAZO"], ["NUEVO PUESTO"], ["TEMPORAL"]');
 const ESTADOS = s.estadoPlaza.enumValues;
 
 export function crearServidorMcp(usuario: UsuarioMcp) {
@@ -79,10 +86,13 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
   server.registerTool(
     "crear_plaza",
     {
-      title: "Solicitar una plaza",
-      description:
-        "Crea una solicitud de plaza y la envía a RRHH (o la guarda como borrador). " +
-        "Confirma los datos con el usuario antes de llamarla.",
+      title: esAdmin ? "Crear una plaza" : "Solicitar una plaza",
+      description: esAdmin
+        ? "RRHH crea la plaza directamente (no pasa por aprobación): con publicar=true queda publicada y visible para " +
+          "candidatos; sin él queda aprobada, lista para publicar después; con borrador=true se guarda como borrador. " +
+          "Confirma los datos con el usuario antes de llamarla."
+        : "Crea una solicitud de plaza y la envía a RRHH (o la guarda como borrador). " +
+          "Confirma los datos con el usuario antes de llamarla.",
       inputSchema: {
         area: z.string().optional().describe("Nombre o slug del área (CODE, INFLUMEDIA, SMARTDS). Por defecto, el área del usuario."),
         puesto: z.string().optional().describe("Puesto base del catálogo, si aplica (ej. \"Full Stack Developer\")"),
@@ -97,7 +107,9 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
         modalidad: z.enum(s.modalidad.enumValues).optional(),
         ubicacion: z.string().optional(),
         justificacion: z.string().optional(),
-        borrador: z.boolean().optional().describe("true para guardar sin enviar a RRHH"),
+        etiquetas,
+        borrador: z.boolean().optional().describe(esAdmin ? "true para guardarla como borrador" : "true para guardar sin enviar a RRHH"),
+        ...(esAdmin && { publicar: z.boolean().optional().describe("true para publicarla de una vez") }),
       },
     },
     (a) =>
@@ -120,7 +132,9 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
             modalidad: a.modalidad,
             ubicacion: a.ubicacion,
             justificacion: a.justificacion,
+            etiquetas: a.etiquetas,
             borrador: a.borrador ?? false,
+            publicar: esAdmin && "publicar" in a ? Boolean(a.publicar) : false,
           },
           CANAL,
         );
@@ -138,12 +152,17 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
       inputSchema: {
         estado: z.enum(ESTADOS).optional(),
         area: z.string().optional().describe("Nombre o slug del área"),
+        etiqueta: z.string().optional().describe('Etiqueta interna, p. ej. "URGENTE"'),
       },
       annotations: { readOnlyHint: true },
     },
     (a) =>
       ejecutar(async () =>
-        P.listarPlazas(actor, { estado: a.estado, areaId: a.area ? await P.resolverAreaId(a.area) : undefined }),
+        P.listarPlazas(actor, {
+          estado: a.estado,
+          areaId: a.area ? await P.resolverAreaId(a.area) : undefined,
+          etiqueta: a.etiqueta,
+        }),
       ),
   );
 
@@ -187,6 +206,7 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
         modalidad: z.enum(s.modalidad.enumValues).optional(),
         ubicacion: z.string().optional(),
         justificacion: z.string().optional(),
+        etiquetas: etiquetas.describe("Reemplaza las etiquetas internas (lista completa)"),
       },
     },
     ({ plaza, ...cambios }) =>
@@ -199,23 +219,70 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
   );
 
   server.registerTool(
+    "duplicar_plaza",
+    {
+      title: "Duplicar una plaza",
+      description:
+        "Crea una plaza nueva copiando otra (aunque esté cubierta o cancelada): datos del puesto, preguntas propias del " +
+        "formulario y evaluaciones. No copia candidatos. Úsala cuando se necesita contratar de nuevo para el mismo puesto. " +
+        "Por defecto queda como borrador; con enviar=true se envía a RRHH. Confirma los cambios con el usuario antes.",
+      inputSchema: {
+        plaza: refPlaza.describe("Plaza a copiar (código PLZ-0001 o id)"),
+        enviar: z.boolean().optional().describe("Solicitante: true para enviarla a RRHH de una vez; si no, queda en borrador"),
+        ...(esAdmin && { publicar: z.boolean().optional().describe("RRHH: true para publicar la copia de una vez") }),
+        titulo: z.string().optional(),
+        salarioMin: z.number().positive().optional(),
+        salarioMax: z.number().positive().optional(),
+        vacantes: z.number().int().min(1).optional(),
+        justificacion: z.string().optional().describe("Motivo de la nueva contratación"),
+        descripcion: z.string().optional(),
+        modalidad: z.enum(s.modalidad.enumValues).optional(),
+        ubicacion: z.string().optional(),
+        etiquetas,
+      },
+    },
+    ({ plaza, enviar, ...resto }) =>
+      ejecutar(async () => {
+        const { publicar, ...cambios } = resto as typeof resto & { publicar?: boolean };
+        const definidos = Object.fromEntries(Object.entries(cambios).filter(([, v]) => v !== undefined));
+        const nueva = await P.duplicarPlaza(actor, await P.resolverPlazaId(plaza), { cambios: definidos, enviar, publicar }, CANAL);
+        return { ...nueva, url: urlPlaza(nueva.id) };
+      }),
+  );
+
+  server.registerTool(
     "cambiar_estado_plaza",
     {
       title: "Cambiar el estado de una plaza",
       description: esAdmin
         ? "Aprobar (aprobada), rechazar (rechazada, requiere comentario), pedir ajustes (en_revision, requiere comentario), " +
-          "publicar (publicada), en_proceso, cubierta o cancelada. Usa ver_plaza para conocer las acciones posibles."
+          "publicar (publicada), en_proceso, cubierta o cancelada. Una plaza cubierta se puede reabrir (publicada) si la " +
+          "contratación se cayó: conserva sus candidatos. Para una contratación nueva usa duplicar_plaza. " +
+          "Al marcarla cubierta o cancelada se guarda un mensaje para los postulantes (mensajeCierre; si se omite, uno " +
+          "sugerido) que se muestra en la página pública y en su portal; con notificarPostulantes=true además se les envía " +
+          "por correo a quienes siguen en proceso. Confirma con el usuario antes de enviar correos. " +
+          "Usa ver_plaza para conocer las acciones posibles."
         : "Enviar a RRHH (solicitada) o cancelar (cancelada) una solicitud propia.",
       inputSchema: {
         plaza: refPlaza,
         estado: z.enum(ESTADOS),
         comentario: z.string().optional().describe("Motivo o comentario visible para el solicitante"),
+        mensajeCierre: z.string().optional().describe("Solo al pasar a cubierta/cancelada: mensaje para los postulantes"),
+        notificarPostulantes: z
+          .boolean()
+          .optional()
+          .describe("Solo al pasar a cubierta/cancelada: true para enviar el mensaje por correo a los postulantes en proceso"),
       },
       annotations: { destructiveHint: false },
     },
     (a) =>
       ejecutar(async () =>
-        P.cambiarEstado(actor, await P.resolverPlazaId(a.plaza), a.estado, { comentario: a.comentario, canal: CANAL }),
+        P.cambiarEstado(actor, await P.resolverPlazaId(a.plaza), a.estado, {
+          comentario: a.comentario,
+          canal: CANAL,
+          mensajeCierre: a.mensajeCierre,
+          notificarPostulantes: a.notificarPostulantes ?? false,
+        }),
       ),
   );
 
@@ -228,6 +295,76 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
       annotations: { readOnlyHint: true },
     },
     (a) => ejecutar(async () => P.listarCandidatosDePlaza(actor, await P.resolverPlazaId(a.plaza))),
+  );
+
+  // ─── Configuración de la plaza: RRHH o el solicitante dueño ─────────
+
+  const opcion = z.object({ valor: z.string().describe("Identificador corto, p. ej. 'a'"), etiqueta: z.string() });
+
+  server.registerTool(
+    "ver_configuracion_plaza",
+    {
+      title: "Formulario y evaluaciones de una plaza",
+      description: "Preguntas extra del formulario de postulación y evaluaciones configuradas (con respuestas correctas y criterios).",
+      inputSchema: { plaza: refPlaza },
+      annotations: { readOnlyHint: true },
+    },
+    (a) => ejecutar(async () => Cf.obtenerConfiguracion(actor, await P.resolverPlazaId(a.plaza))),
+  );
+
+  server.registerTool(
+    "agregar_pregunta_formulario",
+    {
+      title: "Agregar pregunta extra al formulario",
+      description: "Agrega una pregunta específica de la plaza al formulario público de postulación (además de las preguntas base, que aplican a todas).",
+      inputSchema: {
+        plaza: refPlaza,
+        texto: z.string(),
+        tipo: z.enum(s.tipoPregunta.enumValues).describe("No se admite 'archivo' (el CV ya se pide)"),
+        opciones: z.array(opcion).optional().describe("Obligatorio para opcion_unica / opcion_multiple"),
+        obligatoria: z.boolean().optional(),
+        ayuda: z.string().optional(),
+      },
+    },
+    ({ plaza, ...datos }) => ejecutar(async () => Cf.agregarPreguntaExtra(actor, await P.resolverPlazaId(plaza), datos, CANAL)),
+  );
+
+  server.registerTool(
+    "guardar_evaluacion",
+    {
+      title: "Crear o editar una evaluación",
+      description:
+        "Crea (sin evaluacionId) o reemplaza (con evaluacionId) una evaluación de la plaza: cuestionario, quiz_lectura " +
+        "(requiere 'lectura') o prueba_tecnica. En preguntas de opción indica respuestaCorrecta con el 'valor' de la opción " +
+        "para calificarlas automáticamente; en abiertas, respuestaEsperada sirve de referencia. Al editar, envía la lista " +
+        "completa de preguntas (incluye 'id' en las que se conservan).",
+      inputSchema: {
+        plaza: refPlaza,
+        evaluacionId: z.string().optional(),
+        tipo: z.enum(s.tipoEvaluacion.enumValues),
+        titulo: z.string(),
+        instrucciones: z.string().optional(),
+        lectura: z.string().optional(),
+        tiempoLimiteMinutos: z.number().int().optional().describe("Cronómetro desde que el candidato la inicia"),
+        diasParaEntregar: z.number().int().optional().describe("Días desde que se envía al candidato"),
+        permiteAdjuntos: z.boolean().optional(),
+        criteriosCalificacion: z.string().optional().describe("Solo RRHH/IA; el candidato no los ve"),
+        preguntas: z.array(
+          z.object({
+            id: z.string().optional(),
+            texto: z.string(),
+            tipo: z.enum(s.tipoPregunta.enumValues),
+            opciones: z.array(opcion).optional(),
+            respuestaCorrecta: z.union([z.string(), z.array(z.string())]).optional(),
+            respuestaEsperada: z.string().optional(),
+            puntaje: z.number().optional(),
+            obligatoria: z.boolean().optional(),
+          }),
+        ),
+      },
+    },
+    ({ plaza, evaluacionId, ...datos }) =>
+      ejecutar(async () => Cf.guardarEvaluacion(actor, await P.resolverPlazaId(plaza), datos, { evaluacionId, canal: CANAL })),
   );
 
   if (!esAdmin) return server;
@@ -316,72 +453,46 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
 
   // ─── Formulario, evaluaciones y proceso de candidatos ─────────────────
 
-  const opcion = z.object({ valor: z.string().describe("Identificador corto, p. ej. 'a'"), etiqueta: z.string() });
-
   server.registerTool(
-    "ver_configuracion_plaza",
+    "listar_preguntas_base",
     {
-      title: "Formulario y evaluaciones de una plaza",
-      description: "Preguntas extra del formulario de postulación y evaluaciones configuradas (con respuestas correctas y criterios).",
-      inputSchema: { plaza: refPlaza },
+      title: "Preguntas base del formulario",
+      description:
+        "Preguntas que se piden al postularse a TODAS las plazas. Las de sistema=true (DPI, vehículo, CV…) son fijas; " +
+        "las demás las administra RRHH. Incluye cuántas respuestas tiene cada una.",
+      inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    (a) => ejecutar(async () => Cf.obtenerConfiguracion(actor, await P.resolverPlazaId(a.plaza))),
+    () => ejecutar(() => PB.listarPreguntasBase(actor)),
   );
 
   server.registerTool(
-    "agregar_pregunta_formulario",
+    "agregar_pregunta_base",
     {
-      title: "Agregar pregunta extra al formulario",
-      description: "Agrega una pregunta específica de la plaza al formulario público de postulación (además de las 7 preguntas base).",
+      title: "Agregar pregunta base",
+      description:
+        "Agrega una pregunta al formulario de postulación de TODAS las plazas (después de las del sistema). " +
+        "Si solo aplica a una plaza usa agregar_pregunta_formulario. Confirma con el usuario antes de llamarla.",
       inputSchema: {
-        plaza: refPlaza,
         texto: z.string(),
         tipo: z.enum(s.tipoPregunta.enumValues).describe("No se admite 'archivo' (el CV ya se pide)"),
-        opciones: z.array(opcion).optional().describe("Obligatorio para opcion_unica / opcion_multiple"),
+        opciones: z.array(z.string()).optional().describe("Etiquetas de las opciones; obligatorio para opcion_unica / opcion_multiple"),
         obligatoria: z.boolean().optional(),
         ayuda: z.string().optional(),
       },
     },
-    ({ plaza, ...datos }) => ejecutar(async () => Cf.agregarPreguntaExtra(actor, await P.resolverPlazaId(plaza), datos, CANAL)),
+    ({ opciones, ...datos }) =>
+      ejecutar(() => PB.crearPreguntaBase(actor, { ...datos, opciones: opcionesDeLineas((opciones ?? []).join("\n")) }, CANAL)),
   );
 
   server.registerTool(
-    "guardar_evaluacion",
+    "activar_pregunta_base",
     {
-      title: "Crear o editar una evaluación",
-      description:
-        "Crea (sin evaluacionId) o reemplaza (con evaluacionId) una evaluación de la plaza: cuestionario, quiz_lectura " +
-        "(requiere 'lectura') o prueba_tecnica. En preguntas de opción indica respuestaCorrecta con el 'valor' de la opción " +
-        "para calificarlas automáticamente; en abiertas, respuestaEsperada sirve de referencia. Al editar, envía la lista " +
-        "completa de preguntas (incluye 'id' en las que se conservan).",
-      inputSchema: {
-        plaza: refPlaza,
-        evaluacionId: z.string().optional(),
-        tipo: z.enum(s.tipoEvaluacion.enumValues),
-        titulo: z.string(),
-        instrucciones: z.string().optional(),
-        lectura: z.string().optional(),
-        tiempoLimiteMinutos: z.number().int().optional().describe("Cronómetro desde que el candidato la inicia"),
-        diasParaEntregar: z.number().int().optional().describe("Días desde que se envía al candidato"),
-        permiteAdjuntos: z.boolean().optional(),
-        criteriosCalificacion: z.string().optional().describe("Solo RRHH/IA; el candidato no los ve"),
-        preguntas: z.array(
-          z.object({
-            id: z.string().optional(),
-            texto: z.string(),
-            tipo: z.enum(s.tipoPregunta.enumValues),
-            opciones: z.array(opcion).optional(),
-            respuestaCorrecta: z.union([z.string(), z.array(z.string())]).optional(),
-            respuestaEsperada: z.string().optional(),
-            puntaje: z.number().optional(),
-            obligatoria: z.boolean().optional(),
-          }),
-        ),
-      },
+      title: "Activar o desactivar una pregunta base",
+      description: "Muestra u oculta en el formulario una pregunta base agregada por RRHH (las del sistema no se pueden tocar).",
+      inputSchema: { preguntaId: z.string(), activa: z.boolean() },
     },
-    ({ plaza, evaluacionId, ...datos }) =>
-      ejecutar(async () => Cf.guardarEvaluacion(actor, await P.resolverPlazaId(plaza), datos, { evaluacionId, canal: CANAL })),
+    (a) => ejecutar(() => PB.cambiarActivaPreguntaBase(actor, a.preguntaId, a.activa, CANAL)),
   );
 
   server.registerTool(
@@ -392,7 +503,7 @@ export function crearServidorMcp(usuario: UsuarioMcp) {
       inputSchema: { postulacionId: z.string() },
       annotations: { readOnlyHint: true },
     },
-    (a) => ejecutar(() => Po.obtenerPostulacion(actor, a.postulacionId)),
+    (a) => ejecutar(() => Po.obtenerPostulacion(actor, a.postulacionId, { ocultarDpi: true })),
   );
 
   server.registerTool(

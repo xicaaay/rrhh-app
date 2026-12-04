@@ -22,6 +22,6 @@ export function tokenCandidato(postulacionId: string) {
 
 export const hashTokenCandidato = (token: string) => hashToken(token);
 
-export const appUrl = () => (process.env.APP_URL ?? "http://localhost:3000").replace(/\/$/, "");
+export const appUrl = () => (process.env.APP_URL ?? "http://localhost:3002").replace(/\/$/, "");
 
 export const urlPortal = (postulacionId: string) => `${appUrl()}/portal/${tokenCandidato(postulacionId)}`;

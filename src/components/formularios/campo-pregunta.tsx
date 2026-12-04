@@ -2,6 +2,8 @@
 
 export type PreguntaUI = {
   id: string;
+  /** Preguntas base con formato especial, p. ej. "dpi". */
+  clave?: string | null;
   texto: string;
   ayuda?: string | null;
   tipo: string;
@@ -86,6 +88,16 @@ export function CampoPregunta({
       );
       break;
     default:
+      if (p.clave === "dpi") {
+        control = (
+          <input
+            id={id} name={nombre} inputMode="numeric" autoComplete="off" placeholder="0000 00000 0000"
+            pattern="[0-9\s\-]{13,17}" title="13 dígitos" maxLength={17}
+            required={requerido} disabled={deshabilitado} defaultValue={texto} className={`${claseInput} max-w-56 tabular-nums`}
+          />
+        );
+        break;
+      }
       control = <input id={id} name={nombre} maxLength={300} required={requerido} disabled={deshabilitado} defaultValue={texto} className={claseInput} />;
   }
 

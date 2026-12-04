@@ -6,7 +6,7 @@ import { AdjuntosForm } from "@/components/configuracion/adjuntos-form";
 import { PreguntaExtraForm } from "@/components/configuracion/pregunta-extra-form";
 import { Cargando } from "@/components/plazas/badges";
 import { Card, Pill } from "@/components/ui";
-import { requerirAdmin } from "@/lib/auth/dal";
+import { getActor } from "@/lib/auth/dal";
 import { TIPO_EVALUACION, TIPO_PREGUNTA, formatoTamano } from "@/lib/etiquetas";
 import { obtenerConfiguracion } from "@/lib/servicios/configuracion-plaza";
 import * as P from "@/lib/servicios/plazas";
@@ -21,17 +21,17 @@ export default function ConfiguracionPage({ params }: PageProps<"/plazas/[id]/co
 
 async function Contenido({ params }: Pick<PageProps<"/plazas/[id]/configuracion">, "params">) {
   const { id } = await params;
-  const u = await requerirAdmin();
+  const { usuario, actor } = await getActor();
   if (!P.esUuid(id)) notFound();
-  const actor: P.Actor = { id: u.id, rol: u.rol, areaId: u.areaId };
-  let plaza;
+  let plaza, config;
   try {
-    plaza = await P.obtenerPlaza(actor, id);
+    // obtenerConfiguracion valida que sea RRHH o quien solicitó la plaza.
+    [plaza, config] = await Promise.all([P.obtenerPlaza(actor, id), obtenerConfiguracion(actor, id)]);
   } catch (e) {
     if (e instanceof P.ErrorDominio) notFound();
     throw e;
   }
-  const config = await obtenerConfiguracion(actor, id);
+  const esAdmin = usuario.rol === "admin";
   const cerrada = ["cubierta", "cancelada", "rechazada"].includes(plaza.estado);
 
   return (
@@ -41,13 +41,20 @@ async function Contenido({ params }: Pick<PageProps<"/plazas/[id]/configuracion"
         <h1 className="text-2xl font-semibold tracking-tight">Formulario y evaluaciones</h1>
         <p className="mt-1 text-sm text-zinc-500">{plaza.codigo} · Preguntas extra para postularse y evaluaciones que puedes enviar a los candidatos.</p>
       </div>
+      {!esAdmin && (
+        <p className="mb-6 rounded-lg bg-indigo-50 px-4 py-3 text-sm text-indigo-800">
+          Tú defines qué preguntar y qué evaluar en tu plaza. RRHH decide cuándo enviar cada evaluación a los candidatos y las califica; podrás ver las respuestas en el perfil de cada candidato.
+        </p>
+      )}
       {cerrada && <p className="mb-6 rounded-lg bg-zinc-100 px-4 py-3 text-sm text-zinc-600">La plaza está cerrada: la configuración es solo de lectura.</p>}
 
       <div className="space-y-6">
         <Card className="p-5">
           <h2 className="text-sm font-semibold">Preguntas del formulario de postulación</h2>
           <p className="mb-4 mt-1 text-xs text-zinc-500">
-            Todas las plazas incluyen las 7 preguntas base (vehículo, zona, CV, pretensión salarial, experiencia, disponibilidad y horario). Aquí agregas las específicas de esta plaza.
+            Todas las plazas incluyen las{" "}
+            {esAdmin ? <Link href="/preguntas-base" className="text-indigo-700 hover:underline">preguntas base</Link> : "preguntas base"}{" "}
+            (DPI, vehículo, zona, CV, pretensión salarial, experiencia, disponibilidad, horario y las que agregue RRHH). Aquí agregas las específicas de esta plaza.
           </p>
           {config.preguntasExtra.length > 0 ? (
             <ul className="mb-4 divide-y divide-zinc-100 rounded-lg border border-zinc-100">

@@ -3,9 +3,9 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { EditorEvaluacion } from "@/components/configuracion/editor-evaluacion";
 import { Cargando } from "@/components/plazas/badges";
-import { requerirAdmin } from "@/lib/auth/dal";
+import { getActor } from "@/lib/auth/dal";
 import { obtenerConfiguracion } from "@/lib/servicios/configuracion-plaza";
-import { esUuid } from "@/lib/servicios/plazas";
+import { ErrorDominio, esUuid } from "@/lib/servicios/plazas";
 
 type Props = PageProps<"/plazas/[id]/configuracion/evaluacion/[evaluacionId]">;
 
@@ -19,9 +19,15 @@ export default function EditarEvaluacionPage({ params }: Props) {
 
 async function Contenido({ params }: Pick<Props, "params">) {
   const { id, evaluacionId } = await params;
-  const u = await requerirAdmin();
+  const { actor } = await getActor();
   if (!esUuid(id) || !esUuid(evaluacionId)) notFound();
-  const config = await obtenerConfiguracion({ id: u.id, rol: u.rol, areaId: u.areaId }, id);
+  let config;
+  try {
+    config = await obtenerConfiguracion(actor, id);
+  } catch (e) {
+    if (e instanceof ErrorDominio) notFound();
+    throw e;
+  }
   const e = config.evaluaciones.find((x) => x.id === evaluacionId);
   if (!e) notFound();
 

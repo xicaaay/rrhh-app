@@ -1,8 +1,12 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { EditorEvaluacion, preguntaVacia } from "@/components/configuracion/editor-evaluacion";
+import { EditorEvaluacion } from "@/components/configuracion/editor-evaluacion";
+import { preguntaVacia } from "@/components/configuracion/modelo-evaluacion";
 import { Cargando } from "@/components/plazas/badges";
-import { requerirAdmin } from "@/lib/auth/dal";
+import { getActor } from "@/lib/auth/dal";
+import { obtenerConfiguracion } from "@/lib/servicios/configuracion-plaza";
+import { ErrorDominio, esUuid } from "@/lib/servicios/plazas";
 
 export default function NuevaEvaluacionPage({ params }: PageProps<"/plazas/[id]/configuracion/evaluacion/nueva">) {
   return (
@@ -14,7 +18,14 @@ export default function NuevaEvaluacionPage({ params }: PageProps<"/plazas/[id]/
 
 async function Contenido({ params }: Pick<PageProps<"/plazas/[id]/configuracion/evaluacion/nueva">, "params">) {
   const { id } = await params;
-  await requerirAdmin();
+  const { actor } = await getActor();
+  if (!esUuid(id)) notFound();
+  try {
+    await obtenerConfiguracion(actor, id); // valida RRHH o dueño de la plaza
+  } catch (e) {
+    if (e instanceof ErrorDominio) notFound();
+    throw e;
+  }
   return (
     <div className="max-w-3xl">
       <Link href={`/plazas/${id}/configuracion`} className="text-xs text-zinc-500 hover:text-zinc-900">← Formulario y evaluaciones</Link>

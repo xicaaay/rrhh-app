@@ -22,6 +22,20 @@
       "when": 1796398570561,
       "tag": "0002_reabrir_y_tiempo_por_candidato",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796402694195,
+      "tag": "0003_preguntas_base_sistema_y_dpi",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796404941684,
+      "tag": "0004_etiquetas_y_cierre_de_plaza",
+      "breakpoints": true
     }
   ]
 }

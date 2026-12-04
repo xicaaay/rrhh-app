@@ -1,7 +1,9 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
+import logo from "@/assets/logo.png";
 import { usePathname } from "next/navigation";
 import { NAV_ADMIN, NAV_BASE, type ItemNav } from "./nav-items";
 
@@ -53,13 +55,13 @@ function NavLinks({ items, activo }: { items: ItemNav[]; activo?: string }) {
 export function Sidebar({ usuario, navExtra }: { usuario?: React.ReactNode; navExtra?: React.ReactNode }) {
   return (
     <aside className="border-b border-zinc-200 bg-white md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col md:border-b-0 md:border-r">
-      <div className="flex items-center gap-2 px-5 py-4">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">R</div>
-        <div>
+      <Link href="/" className="flex items-center gap-3 px-5 py-4">
+        <Image src={logo} alt="Code" className="h-9 w-auto" loading="eager" />
+        <div className="border-l border-zinc-200 pl-3">
           <p className="text-sm font-semibold text-zinc-900">RRHH</p>
-          <p className="text-[11px] text-zinc-400">Solicitud y reclutamiento</p>
+          <p className="text-[11px] text-zinc-400">Reclutamiento</p>
         </div>
-      </div>
+      </Link>
       <nav className="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:overflow-visible">
         <Nav items={NAV_BASE} />
         {navExtra}

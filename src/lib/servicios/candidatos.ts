@@ -2,7 +2,7 @@
  * Candidatos / postulaciones: expediente completo para análisis de IA (solo RRHH).
  */
 import "server-only";
-import { and, asc, eq, ilike, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, ilike, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema as s } from "@/lib/db";
 import { ErrorDominio, type Actor, type Canal } from "./plazas";
@@ -96,7 +96,8 @@ export async function obtenerExpediente(actor: Actor, postulacionId: string) {
       })
       .from(s.respuestas)
       .leftJoin(s.preguntasBase, eq(s.preguntasBase.id, s.respuestas.preguntaBaseId))
-      .where(eq(s.respuestas.postulacionId, postulacionId))
+      // El DPI no aporta al análisis: no se comparte con la IA.
+      .where(and(eq(s.respuestas.postulacionId, postulacionId), or(isNull(s.preguntasBase.clave), ne(s.preguntasBase.clave, "dpi"))))
       .orderBy(asc(sql`coalesce(${s.preguntasBase.orden}, 1000)`)),
     db
       .select({ asignacion: s.evaluacionAsignaciones, evaluacion: s.evaluaciones })

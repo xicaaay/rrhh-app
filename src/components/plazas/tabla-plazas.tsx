@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Card } from "@/components/ui";
-import { formatoSalario } from "@/lib/etiquetas";
+import { claseEtiqueta, formatoSalario } from "@/lib/etiquetas";
 import type { listarPlazas } from "@/lib/servicios/plazas";
 import { EstadoBadge } from "./badges";
 
@@ -17,8 +17,11 @@ export function TablaPlazas({ plazas, mostrarSolicitante, vacio }: { plazas: Fil
           <li key={p.id}>
             <Link href={`/plazas/${p.id}`} className="flex flex-col gap-2 px-5 py-3 hover:bg-zinc-50 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-zinc-900">
-                  {p.titulo} <span className="font-normal text-zinc-400">· {p.codigo}</span>
+                <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-zinc-900">
+                  <span className="truncate">{p.titulo} <span className="font-normal text-zinc-400">· {p.codigo}</span></span>
+                  {p.etiquetas.map((e) => (
+                    <span key={e} className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${claseEtiqueta(e)}`}>{e}</span>
+                  ))}
                 </p>
                 <p className="text-xs text-zinc-500">
                   {p.area}

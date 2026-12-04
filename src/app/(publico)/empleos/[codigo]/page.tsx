@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { MODALIDAD, formatoFecha, formatoSalario } from "@/lib/etiquetas";
-import { obtenerPlazaPublica } from "@/lib/servicios/postulaciones";
+import { obtenerPlazaCerrada, obtenerPlazaPublica } from "@/lib/servicios/postulaciones";
 import { FormularioPostulacion } from "./formulario";
 
 export default function PlazaPublicaPage({ params, searchParams }: PageProps<"/empleos/[codigo]">) {
@@ -32,7 +32,25 @@ async function Detalle({ params, searchParams }: PageProps<"/empleos/[codigo]">)
   const { codigo } = await params;
   const sp = await searchParams;
   const form = await obtenerPlazaPublica(decodeURIComponent(codigo));
-  if (!form) notFound();
+  if (!form) {
+    const cerrada = await obtenerPlazaCerrada(decodeURIComponent(codigo));
+    if (!cerrada) notFound();
+    return (
+      <div className="mt-3 space-y-6">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-indigo-600">{cerrada.area}</p>
+          <h1 className="mt-1 text-3xl font-semibold tracking-tight">{cerrada.titulo}</h1>
+        </div>
+        <div className="rounded-xl border border-zinc-200 bg-white p-6">
+          <p className="text-sm font-semibold">{cerrada.estado === "cubierta" ? "Esta plaza ya fue cubierta" : "Esta plaza se cerró"}</p>
+          <p className="mt-2 whitespace-pre-line text-sm text-zinc-700">{cerrada.mensajeCierre}</p>
+          <Link href="/empleos" className="mt-4 inline-block rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700">
+            Ver otras plazas abiertas
+          </Link>
+        </div>
+      </div>
+    );
+  }
   const { plaza } = form;
   const fuente = typeof sp.fuente === "string" ? sp.fuente : undefined;
 

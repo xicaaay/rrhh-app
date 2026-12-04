@@ -7,3 +7,11 @@ export const slugOpcion = (t: string) =>
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_|_$/g, "")
     .slice(0, 80) || "opcion";
+
+/** Una opción por línea: "Mañana (8–12)" → { valor: "manana_8_12", etiqueta }. */
+export const opcionesDeLineas = (v: string) =>
+  v
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((etiqueta) => ({ valor: slugOpcion(etiqueta), etiqueta }));

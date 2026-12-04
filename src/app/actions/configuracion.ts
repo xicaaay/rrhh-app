@@ -6,6 +6,7 @@ import { getActor } from "@/lib/auth/dal";
 import { hayArchivo } from "@/lib/servicios/archivos";
 import * as C from "@/lib/servicios/configuracion-plaza";
 import { ErrorDominio } from "@/lib/servicios/plazas";
+import { opcionesDeLineas } from "@/lib/slug";
 import type { ResultadoAccion } from "./plazas";
 
 function mensajeError(e: unknown): string {
@@ -15,14 +16,6 @@ function mensajeError(e: unknown): string {
 
 const texto = (fd: FormData, k: string) => String(fd.get(k) ?? "").trim();
 
-/** Una opción por línea: "Mañana (8–12)" → { valor: "manana_8_12", etiqueta }. */
-function opcionesDeLineas(v: string) {
-  return v
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((etiqueta) => ({ valor: C.slugOpcion(etiqueta), etiqueta }));
-}
 
 export async function agregarPreguntaExtraAccion(_p: ResultadoAccion, fd: FormData): Promise<ResultadoAccion> {
   const { actor } = await getActor();

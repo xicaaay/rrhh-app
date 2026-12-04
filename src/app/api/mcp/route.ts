@@ -1,6 +1,9 @@
 /**
  * Endpoint MCP (Streamable HTTP, sin estado).
- * Autenticación: Authorization: Bearer rrhh_xxx  (token creado en /conectar-claude)
+ * Autenticación con el token creado en /conectar-claude (rrhh_xxx), en cualquiera de:
+ *   Authorization: Bearer rrhh_xxx   (Claude Code, mcp-remote)
+ *   Authorization: rrhh_xxx
+ *   x-api-key / api-key / x-api-token / x-auth-token: rrhh_xxx   (conector personalizado de la app de Claude)
  */
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { crearServidorMcp } from "@/lib/mcp/servidor";
@@ -13,8 +16,20 @@ function noAutorizado() {
   );
 }
 
+const ENCABEZADOS_CLAVE = ["x-api-key", "api-key", "x-api-token", "x-auth-token"];
+
+function leerToken(h: Headers) {
+  const auth = h.get("authorization")?.trim();
+  if (auth) return auth.replace(/^Bearer\s+/i, "").trim();
+  for (const nombre of ENCABEZADOS_CLAVE) {
+    const valor = h.get(nombre)?.trim();
+    if (valor) return valor.replace(/^Bearer\s+/i, "").trim();
+  }
+  return undefined;
+}
+
 async function manejar(req: Request) {
-  const token = req.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+  const token = leerToken(req.headers);
   const usuario = await autenticarToken(token);
   if (!usuario) return noAutorizado();
 

@@ -6,51 +6,12 @@ import { guardarEvaluacionAccion } from "@/app/actions/configuracion";
 import { claseInput } from "@/components/formularios/campo-pregunta";
 import { TIPO_EVALUACION, TIPO_PREGUNTA } from "@/lib/etiquetas";
 import { slugOpcion } from "@/lib/slug";
+import { preguntaVacia, type EvaluacionEditor, type PreguntaEditor, type TipoEval } from "./modelo-evaluacion";
 
-type TipoEval = keyof typeof TIPO_EVALUACION;
-
-export type PreguntaEditor = {
-  id?: string;
-  clave: string;
-  texto: string;
-  tipo: string;
-  /** Una opción por línea; las correctas empiezan con "*". */
-  opcionesTexto: string;
-  /** Etiqueta → valor de las opciones ya guardadas, para no cambiar su valor al editar el texto de otras. */
-  valoresOriginales?: Record<string, string>;
-  respuestaEsperada: string;
-  puntaje: string;
-  obligatoria: boolean;
-};
-
-export type EvaluacionEditor = {
-  id?: string;
-  tipo: TipoEval;
-  titulo: string;
-  instrucciones: string;
-  lectura: string;
-  tiempoLimiteMinutos: string;
-  diasParaEntregar: string;
-  permiteAdjuntos: boolean;
-  criteriosCalificacion: string;
-  activa: boolean;
-  preguntas: PreguntaEditor[];
-};
+export type { EvaluacionEditor, PreguntaEditor };
 
 const TIPOS_PREGUNTA = Object.entries(TIPO_PREGUNTA).filter(([t]) => t !== "archivo");
 const conOpciones = (t: string) => t === "opcion_unica" || t === "opcion_multiple";
-let contador = 0;
-const nuevaClave = () => `n${Date.now()}${contador++}`;
-
-export const preguntaVacia = (): PreguntaEditor => ({
-  clave: nuevaClave(),
-  texto: "",
-  tipo: "opcion_unica",
-  opcionesTexto: "",
-  respuestaEsperada: "",
-  puntaje: "1",
-  obligatoria: true,
-});
 
 /** Convierte el estado del editor al formato que espera el servicio. */
 function serializar(e: EvaluacionEditor) {
@@ -169,7 +130,7 @@ export function EditorEvaluacion({ plazaId, inicial }: { plazaId: string; inicia
             </label>
           </div>
         </div>
-        <Campo label="Criterios de calificación (solo RRHH)" ayuda="No los ve el candidato. La IA y RRHH los usan para calificar.">
+        <Campo label="Criterios de calificación (internos)" ayuda="No los ve el candidato. La IA y RRHH los usan para calificar.">
           <textarea rows={3} value={ev.criteriosCalificacion} onChange={(e) => cambiar("criteriosCalificacion", e.target.value)} className={claseInput} />
         </Campo>
       </section>

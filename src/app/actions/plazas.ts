@@ -45,6 +45,8 @@ function leerFormulario(fd: FormData) {
     modalidad: opcional(fd.get("modalidad")) as P.SolicitudPlazaInput["modalidad"],
     ubicacion: opcional(fd.get("ubicacion")),
     justificacion: opcional(fd.get("justificacion")),
+    // Casillas de etiquetas sugeridas + "otras" separadas por coma.
+    etiquetas: [...fd.getAll("etiquetas").map(String), ...String(fd.get("etiquetasOtras") ?? "").split(",")],
   };
 }
 
@@ -63,11 +65,16 @@ export async function guardarSolicitud(_prev: ResultadoAccion, fd: FormData): Pr
       if (fd.get("intencion") === "enviar") {
         await P.cambiarEstado(actor, plazaId, "solicitada", { comentario: "Solicitud actualizada y reenviada" });
       }
+      // RRHH publica directo su propio borrador
+      if (fd.get("intencion") === "publicar") {
+        await P.cambiarEstado(actor, plazaId, "publicada", { comentario: "Publicada por RRHH" });
+      }
       destino = `/plazas/${plazaId}`;
     } else {
       const plaza = await P.crearSolicitud(actor, {
         ...(datos as unknown as P.SolicitudPlazaInput),
         borrador: fd.get("intencion") === "borrador",
+        publicar: fd.get("intencion") === "publicar",
       });
       destino = `/plazas/${plaza.id}`;
     }
@@ -82,6 +89,8 @@ export async function cambiarEstadoPlaza(_prev: ResultadoAccion, fd: FormData): 
   try {
     await P.cambiarEstado(actor, String(fd.get("plazaId")), String(fd.get("estado")) as P.EstadoPlaza, {
       comentario: opcional(fd.get("comentario")),
+      mensajeCierre: opcional(fd.get("mensajeCierre")),
+      notificarPostulantes: fd.get("notificarPostulantes") === "on",
     });
   } catch (e) {
     return { error: mensajeError(e) };
@@ -109,4 +118,17 @@ export async function agregarNotaAccion(_prev: ResultadoAccion, fd: FormData): P
   }
   refresh();
   return { ok: true };
+}
+
+/** Crea una copia en borrador y lleva a editarla antes de enviarla. */
+export async function duplicarPlazaAccion(_prev: ResultadoAccion, fd: FormData): Promise<ResultadoAccion> {
+  const actor = actorDe(await getUsuarioActual());
+  let destino: string;
+  try {
+    const nueva = await P.duplicarPlaza(actor, String(fd.get("plazaId")));
+    destino = `/plazas/${nueva.id}/editar?copia=${encodeURIComponent(nueva.origen)}`;
+  } catch (e) {
+    return { error: mensajeError(e) };
+  }
+  redirect(destino);
 }

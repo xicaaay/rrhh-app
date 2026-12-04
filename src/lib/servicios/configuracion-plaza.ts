@@ -1,7 +1,7 @@
 /**
  * Configuración de una plaza por RRHH: preguntas extra del formulario de
  * postulación y evaluaciones (cuestionario, quiz de lectura, prueba técnica).
- * Solo admin. Las respuestas esperadas y criterios nunca salen hacia el candidato.
+ * RRHH o el solicitante dueño de la plaza. Las respuestas esperadas y criterios nunca salen hacia el candidato.
  */
 import "server-only";
 import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
@@ -19,22 +19,26 @@ const CERRADAS = ["cubierta", "cancelada", "rechazada"];
 export type TipoPregunta = (typeof s.tipoPregunta.enumValues)[number];
 export type TipoEvaluacion = (typeof s.tipoEvaluacion.enumValues)[number];
 
-function soloAdmin(actor: Actor) {
-  if (actor.rol !== "admin") throw new ErrorDominio("prohibido", "Solo RRHH puede configurar formularios y evaluaciones");
-}
 
 async function auditar(tx: Tx, actor: Actor, canal: Canal, accion: string, entidad: string, entidadId: string, detalle?: unknown) {
   await tx.insert(s.auditoria).values({ usuarioId: actor.id, canal, accion, entidad, entidadId, detalle: detalle ?? null });
 }
 
-async function plazaConfigurable(tx: Tx | typeof db, plazaId: string) {
+/**
+ * RRHH configura cualquier plaza; el solicitante, solo las suyas (son sus
+ * puestos y sabe qué evaluar). Con `lectura` se permite ver aunque esté cerrada.
+ */
+async function plazaConfigurable(tx: Tx | typeof db, plazaId: string, actor: Actor, opts: { lectura?: boolean } = {}) {
   const [p] = await tx
-    .select({ id: s.plazas.id, estado: s.plazas.estado, eliminadaEn: s.plazas.eliminadaEn })
+    .select({ id: s.plazas.id, estado: s.plazas.estado, eliminadaEn: s.plazas.eliminadaEn, solicitanteId: s.plazas.solicitanteId })
     .from(s.plazas)
     .where(eq(s.plazas.id, plazaId))
     .limit(1);
-  if (!p || p.eliminadaEn) throw new ErrorDominio("no_encontrado", "Plaza no encontrada");
-  if (CERRADAS.includes(p.estado)) throw new ErrorDominio("prohibido", "La plaza está cerrada; ya no se puede configurar");
+  // Mismo error para "no existe" y "no es tuya".
+  if (!p || p.eliminadaEn || (actor.rol !== "admin" && p.solicitanteId !== actor.id)) {
+    throw new ErrorDominio("no_encontrado", "Plaza no encontrada");
+  }
+  if (!opts.lectura && CERRADAS.includes(p.estado)) throw new ErrorDominio("prohibido", "La plaza está cerrada; ya no se puede configurar");
   return p;
 }
 
@@ -46,7 +50,7 @@ export { slugOpcion } from "@/lib/slug";
 
 const conOpciones = (t: TipoPregunta) => t === "opcion_unica" || t === "opcion_multiple";
 
-function normalizarOpciones(tipo: TipoPregunta, opciones: { valor: string; etiqueta: string }[] | undefined) {
+export function normalizarOpciones(tipo: TipoPregunta, opciones: { valor: string; etiqueta: string }[] | undefined) {
   if (tipo === "si_no") return SI_NO;
   if (!conOpciones(tipo)) return null;
   if (!opciones || opciones.length < 2) throw new ErrorDominio("invalido", "Las preguntas de opción necesitan al menos 2 opciones");
@@ -134,7 +138,7 @@ function prepararPreguntaEvaluacion(p: z.output<typeof PreguntaEvaluacionSchema>
 
 /** Todo lo configurado en la plaza, con respuestas correctas (vista RRHH). */
 export async function obtenerConfiguracion(actor: Actor, plazaId: string) {
-  soloAdmin(actor);
+  await plazaConfigurable(db, plazaId, actor, { lectura: true });
   const [preguntasExtra, evals] = await Promise.all([
     db.select().from(s.plazaPreguntas).where(eq(s.plazaPreguntas.plazaId, plazaId)).orderBy(asc(s.plazaPreguntas.orden)),
     db.select().from(s.evaluaciones).where(eq(s.evaluaciones.plazaId, plazaId)).orderBy(asc(s.evaluaciones.orden), asc(s.evaluaciones.creadoEn)),
@@ -170,12 +174,11 @@ export async function obtenerConfiguracion(actor: Actor, plazaId: string) {
 // ─── Preguntas extra del formulario ────────────────────────────────────────
 
 export async function agregarPreguntaExtra(actor: Actor, plazaId: string, input: PreguntaExtraInput, canal: Canal = "panel") {
-  soloAdmin(actor);
   const d = validar(PreguntaExtraSchema, input);
   if (d.tipo === "archivo") throw new ErrorDominio("invalido", "El CV ya se pide en las preguntas base; no se admiten más archivos en el formulario");
   const opciones = normalizarOpciones(d.tipo, d.opciones);
   return db.transaction(async (tx) => {
-    await plazaConfigurable(tx, plazaId);
+    await plazaConfigurable(tx, plazaId, actor);
     const [{ max }] = await tx
       .select({ max: sql<number>`coalesce(max(${s.plazaPreguntas.orden}), 0)::int` })
       .from(s.plazaPreguntas)
@@ -190,11 +193,10 @@ export async function agregarPreguntaExtra(actor: Actor, plazaId: string, input:
 }
 
 export async function eliminarPreguntaExtra(actor: Actor, preguntaId: string, canal: Canal = "panel") {
-  soloAdmin(actor);
   return db.transaction(async (tx) => {
     const [p] = await tx.select().from(s.plazaPreguntas).where(eq(s.plazaPreguntas.id, preguntaId)).limit(1);
     if (!p) throw new ErrorDominio("no_encontrado", "Pregunta no encontrada");
-    await plazaConfigurable(tx, p.plazaId);
+    await plazaConfigurable(tx, p.plazaId, actor);
     // Las respuestas ya enviadas conservan el texto de la pregunta (preguntaTexto).
     await tx.delete(s.plazaPreguntas).where(eq(s.plazaPreguntas.id, preguntaId));
     await auditar(tx, actor, canal, "eliminar", "plaza_pregunta", preguntaId, { plazaId: p.plazaId, texto: p.texto });
@@ -211,7 +213,6 @@ export async function guardarEvaluacion(
   input: EvaluacionInput,
   opts: { evaluacionId?: string; canal?: Canal } = {},
 ) {
-  soloAdmin(actor);
   const d = validar(EvaluacionSchema, input);
   const canal = opts.canal ?? "panel";
   const preguntas = d.preguntas.map((p, i) => ({ id: p.id, ...prepararPreguntaEvaluacion(p, i + 1) }));
@@ -228,7 +229,7 @@ export async function guardarEvaluacion(
   };
 
   return db.transaction(async (tx) => {
-    await plazaConfigurable(tx, plazaId);
+    await plazaConfigurable(tx, plazaId, actor);
     let evaluacionId = opts.evaluacionId;
 
     if (evaluacionId) {
@@ -277,10 +278,10 @@ export async function guardarEvaluacion(
 
 /** Si ya se asignó a candidatos solo se desactiva, para no perder sus respuestas. */
 export async function eliminarEvaluacion(actor: Actor, evaluacionId: string, canal: Canal = "panel") {
-  soloAdmin(actor);
   return db.transaction(async (tx) => {
     const [e] = await tx.select().from(s.evaluaciones).where(eq(s.evaluaciones.id, evaluacionId)).limit(1);
     if (!e) throw new ErrorDominio("no_encontrado", "Evaluación no encontrada");
+    await plazaConfigurable(tx, e.plazaId, actor);
     const [{ total }] = await tx
       .select({ total: sql<number>`count(*)::int` })
       .from(s.evaluacionAsignaciones)
@@ -298,11 +299,10 @@ export async function eliminarEvaluacion(actor: Actor, evaluacionId: string, can
 
 /** Adjunta archivos al enunciado (p. ej. la prueba técnica en PDF). */
 export async function adjuntarArchivosEvaluacion(actor: Actor, evaluacionId: string, archivos: File[], canal: Canal = "panel") {
-  soloAdmin(actor);
   if (archivos.length === 0) throw new ErrorDominio("invalido", "Selecciona al menos un archivo");
   const [e] = await db.select({ plazaId: s.evaluaciones.plazaId }).from(s.evaluaciones).where(eq(s.evaluaciones.id, evaluacionId));
   if (!e) throw new ErrorDominio("no_encontrado", "Evaluación no encontrada");
-  await plazaConfigurable(db, e.plazaId);
+  await plazaConfigurable(db, e.plazaId, actor);
 
   return db.transaction(async (tx) => {
     for (const archivo of archivos) {
@@ -315,10 +315,10 @@ export async function adjuntarArchivosEvaluacion(actor: Actor, evaluacionId: str
 }
 
 export async function quitarArchivoEvaluacion(actor: Actor, evaluacionId: string, archivoId: string, canal: Canal = "panel") {
-  soloAdmin(actor);
   return db.transaction(async (tx) => {
     const [e] = await tx.select({ plazaId: s.evaluaciones.plazaId }).from(s.evaluaciones).where(eq(s.evaluaciones.id, evaluacionId));
     if (!e) throw new ErrorDominio("no_encontrado", "Evaluación no encontrada");
+    await plazaConfigurable(tx, e.plazaId, actor);
     await tx
       .delete(s.evaluacionArchivos)
       .where(and(eq(s.evaluacionArchivos.evaluacionId, evaluacionId), eq(s.evaluacionArchivos.archivoId, archivoId)));

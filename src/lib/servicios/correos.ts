@@ -6,6 +6,7 @@
  */
 import "server-only";
 import { desc, eq } from "drizzle-orm";
+import { appUrl } from "@/lib/auth/enlace-candidato";
 import { db, schema as s } from "@/lib/db";
 
 export type TipoCorreo = (typeof s.tipoCorreo.enumValues)[number];
@@ -24,20 +25,34 @@ export type Correo = {
 const esc = (t: string) =>
   t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-const NOMBRE_EMPRESA = () => process.env.EMPRESA_NOMBRE ?? "RRHH";
+const NOMBRE_EMPRESA = () => process.env.EMPRESA_NOMBRE ?? "Code";
+/** Color de marca (logo). */
+const MARCA = "#7301d8";
+
+/**
+ * Encabezado del correo: el logo solo si la app tiene URL pública (https);
+ * en local los clientes de correo no pueden cargar la imagen.
+ */
+function encabezado() {
+  const base = appUrl();
+  if (base.startsWith("https://")) {
+    return `<img src="${esc(base)}/logo.png" alt="${esc(NOMBRE_EMPRESA())}" width="140" style="display:block;width:140px;height:auto;margin:0 0 20px;border:0">`;
+  }
+  return `<p style="margin:0 0 4px;font-size:12px;font-weight:600;color:${MARCA};text-transform:uppercase;letter-spacing:.04em">${esc(NOMBRE_EMPRESA())}</p>`;
+}
 
 export function renderCorreo(c: Pick<Correo, "titulo" | "parrafos" | "boton">) {
   const parrafos = c.parrafos
     .map((p) => `<p style="margin:0 0 14px;line-height:1.55">${esc(p).replace(/\n/g, "<br>")}</p>`)
     .join("");
   const boton = c.boton
-    ? `<p style="margin:22px 0"><a href="${esc(c.boton.url)}" style="background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;display:inline-block">${esc(c.boton.texto)}</a></p>
+    ? `<p style="margin:22px 0"><a href="${esc(c.boton.url)}" style="background:${MARCA};color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;display:inline-block">${esc(c.boton.texto)}</a></p>
        <p style="margin:0 0 14px;font-size:12px;color:#71717a">Si el botón no funciona, copia este enlace: ${esc(c.boton.url)}</p>`
     : "";
   const html = `<!doctype html><html><body style="margin:0;background:#f4f4f5;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#18181b">
   <div style="max-width:560px;margin:0 auto;padding:28px 16px">
     <div style="background:#fff;border:1px solid #e4e4e7;border-radius:12px;padding:28px">
-      <p style="margin:0 0 4px;font-size:12px;font-weight:600;color:#4f46e5;text-transform:uppercase;letter-spacing:.04em">${esc(NOMBRE_EMPRESA())}</p>
+      ${encabezado()}
       <h1 style="margin:0 0 18px;font-size:20px">${esc(c.titulo)}</h1>
       ${parrafos}${boton}
     </div>

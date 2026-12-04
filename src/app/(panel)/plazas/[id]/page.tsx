@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
+import { appUrl } from "@/lib/auth/enlace-candidato";
+import { duplicarPlazaAccion } from "@/app/actions/plazas";
+import { BotonEnviar, FormAccion } from "@/components/form-accion";
 import { AccionesPlaza } from "@/components/plazas/acciones-plaza";
 import { Cargando, EstadoBadge, EtapaPostulacionBadge } from "@/components/plazas/badges";
 import { NotaInternaForm } from "@/components/plazas/nota-interna-form";
 import { Card } from "@/components/ui";
 import { getActor } from "@/lib/auth/dal";
-import { ESTADO_PLAZA, MODALIDAD, formatoFecha, formatoSalario } from "@/lib/etiquetas";
+import { ESTADO_PLAZA, MODALIDAD, claseEtiqueta, formatoFecha, formatoSalario } from "@/lib/etiquetas";
 import * as P from "@/lib/servicios/plazas";
 
 export default function PlazaPage({ params }: PageProps<"/plazas/[id]">) {
@@ -60,6 +63,9 @@ async function Detalle({ params }: Pick<PageProps<"/plazas/[id]">, "params">) {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">{plaza.titulo}</h1>
             <EstadoBadge estado={plaza.estado} />
+            {plaza.etiquetas.map((e) => (
+              <span key={e} className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${claseEtiqueta(e)}`}>{e}</span>
+            ))}
           </div>
           <p className="mt-1 text-sm text-zinc-500">
             {plaza.codigo} · {formatoSalario(plaza.salarioMin, plaza.salarioMax, plaza.moneda)}
@@ -68,11 +74,24 @@ async function Detalle({ params }: Pick<PageProps<"/plazas/[id]">, "params">) {
             {plaza.ubicacion && ` · ${plaza.ubicacion}`}
           </p>
         </div>
-        {editable && (
-          <Link href={`/plazas/${plaza.id}/editar`} className="shrink-0 rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 hover:bg-zinc-50">
-            Editar
-          </Link>
-        )}
+        <div className="flex shrink-0 flex-wrap items-start gap-2 sm:justify-end">
+          {editable && (
+            <Link href={`/plazas/${plaza.id}/editar`} className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 hover:bg-zinc-50">
+              Editar
+            </Link>
+          )}
+          {P.puedeDuplicar(actor, plaza) && (
+            <FormAccion accion={duplicarPlazaAccion} className="flex flex-col items-end gap-1">
+              <input type="hidden" name="plazaId" value={plaza.id} />
+              <BotonEnviar
+                pendiente="Duplicando…"
+                className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60"
+              >
+                <span title="Crea una plaza nueva con estos datos, preguntas y evaluaciones (sin candidatos)">Duplicar</span>
+              </BotonEnviar>
+            </FormAccion>
+          )}
+        </div>
       </div>
 
       {ultimaRevision && (
@@ -82,15 +101,27 @@ async function Detalle({ params }: Pick<PageProps<"/plazas/[id]">, "params">) {
         </div>
       )}
 
+      {plaza.mensajeCierre && (plaza.estado === "cubierta" || plaza.estado === "cancelada") && (
+        <div className="mb-6 rounded-xl bg-zinc-100 p-4 text-sm text-zinc-700">
+          <p className="font-medium">Mensaje para los postulantes</p>
+          <p className="mt-1 whitespace-pre-line">{plaza.mensajeCierre}</p>
+          <p className="mt-1 text-xs text-zinc-500">Se muestra en la página pública de la plaza y en el portal de cada candidato en proceso.</p>
+        </div>
+      )}
+
       {(acciones.length > 0 || esAdmin) && (
         <Card className="mb-6 p-4">
           <h2 className="mb-3 text-sm font-semibold">Acciones</h2>
-          <AccionesPlaza plazaId={plaza.id} acciones={acciones} puedeEliminar={esAdmin} />
+          <AccionesPlaza
+            plazaId={plaza.id} estadoActual={plaza.estado} acciones={acciones} puedeEliminar={esAdmin}
+            postulantesEnProceso={candidatos.filter((c) => !["contratado", "descartado", "retirado"].includes(c.etapa)).length}
+          />
         </Card>
       )}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
+          {(plaza.descripcion || plaza.justificacion || plaza.responsabilidades.length + plaza.requisitos.length + plaza.beneficios.length > 0) && (
           <Card className="space-y-5 p-5">
             {plaza.descripcion && <p className="whitespace-pre-line text-sm text-zinc-700">{plaza.descripcion}</p>}
             <Lista titulo="Responsabilidades" items={plaza.responsabilidades} />
@@ -103,6 +134,7 @@ async function Detalle({ params }: Pick<PageProps<"/plazas/[id]">, "params">) {
               </div>
             )}
           </Card>
+          )}
 
           <Card>
             <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-3">
@@ -149,7 +181,7 @@ async function Detalle({ params }: Pick<PageProps<"/plazas/[id]">, "params">) {
             </ol>
           </Card>
 
-          {esAdmin && (
+          {(esAdmin || plaza.solicitanteId === usuario.id) && (
             <Card className="space-y-3 p-5">
               <h2 className="text-sm font-semibold">Postulación</h2>
               <p className="text-xs text-zinc-500">Preguntas extra del formulario y evaluaciones (quiz, lectura, prueba técnica).</p>
@@ -160,7 +192,7 @@ async function Detalle({ params }: Pick<PageProps<"/plazas/[id]">, "params">) {
                 <div>
                   <p className="text-xs text-zinc-500">Enlace público para compartir:</p>
                   <a href={`/empleos/${plaza.codigo}`} target="_blank" className="break-all font-mono text-xs text-indigo-600 hover:underline">
-                    {`${process.env.APP_URL ?? "http://localhost:3000"}/empleos/${plaza.codigo}`}
+                    {`${appUrl()}/empleos/${plaza.codigo}`}
                   </a>
                 </div>
               )}

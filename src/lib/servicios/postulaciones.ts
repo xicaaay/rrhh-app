@@ -14,12 +14,16 @@ import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-o
 import { z } from "zod";
 import { hashTokenCandidato, tokenCandidato, urlPortal } from "@/lib/auth/enlace-candidato";
 import { db, schema as s } from "@/lib/db";
+import { errorDpi, formatearDpi } from "@/lib/dpi";
+import { MENSAJE_CIERRE, MENSAJE_ETAPA } from "@/lib/etiquetas";
 import { guardarArchivo, hayArchivo, leerArchivo, validarArchivo } from "./archivos";
 import { enviarCorreo } from "./correos";
 import { ErrorDominio, validar, type Actor, type Canal, type Tx } from "./plazas";
 
 type Pregunta = {
   id: string;
+  /** Solo en preguntas base; algunas tienen validación propia (p. ej. "dpi"). */
+  clave?: string | null;
   texto: string;
   ayuda: string | null;
   tipo: (typeof s.tipoPregunta.enumValues)[number];
@@ -31,6 +35,8 @@ export type EtapaPostulacion = (typeof s.etapaPostulacion.enumValues)[number];
 export type ValoresFormulario = Record<string, string | string[] | File | undefined>;
 
 const esAdmin = (a: Actor) => a.rol === "admin";
+/** Dato sensible: solo lo ve RRHH (no el solicitante ni el análisis de IA). */
+const CLAVE_DPI = "dpi";
 const ESTADOS_PUBLICOS = ["publicada"] as const;
 const GRACIA_MS = 2 * 60 * 1000;
 
@@ -68,6 +74,11 @@ function normalizarRespuesta(p: Pregunta, crudo: string | string[] | File | unde
       if (texto !== "si" && texto !== "no") throw new ErrorDominio("invalido", `${etiqueta}: elige Sí o No`);
       return texto;
     case "texto_corto":
+      if (p.clave === CLAVE_DPI) {
+        const error = errorDpi(texto);
+        if (error) throw new ErrorDominio("invalido", `${etiqueta}: ${error}`);
+        return formatearDpi(texto);
+      }
       if (texto.length > 300) throw new ErrorDominio("invalido", `${etiqueta}: máximo 300 caracteres`);
       return texto;
     case "texto_largo":
@@ -180,6 +191,29 @@ export async function obtenerPlazaPublica(codigo: string) {
       .orderBy(asc(s.plazaPreguntas.orden)),
   ]);
   return { plaza, preguntasBase: base, preguntasExtra: extra };
+}
+
+/**
+ * Plaza que ya se cubrió o canceló: se muestra su mensaje de cierre en lugar de
+ * un 404, para que quien tenga el enlace sepa qué pasó. null si no aplica.
+ */
+export async function obtenerPlazaCerrada(codigo: string) {
+  const [plaza] = await db
+    .select({ titulo: s.plazas.titulo, codigo: s.plazas.codigo, area: s.areas.nombre, estado: s.plazas.estado, mensajeCierre: s.plazas.mensajeCierre })
+    .from(s.plazas)
+    .innerJoin(s.areas, eq(s.areas.id, s.plazas.areaId))
+    .where(
+      and(
+        eq(sql`upper(${s.plazas.codigo})`, codigo.trim().toUpperCase()),
+        inArray(s.plazas.estado, ["cubierta", "cancelada"]),
+        isNull(s.plazas.eliminadaEn),
+        sql`${s.plazas.publicadaEn} is not null`,
+      ),
+    )
+    .limit(1);
+  if (!plaza) return null;
+  const estado = plaza.estado as "cubierta" | "cancelada";
+  return { ...plaza, estado, mensajeCierre: plaza.mensajeCierre ?? MENSAJE_CIERRE[estado] };
 }
 
 const CandidatoSchema = z.object({
@@ -309,6 +343,7 @@ async function postulacionPorToken(token: string) {
       plazaTitulo: s.plazas.titulo,
       plazaCodigo: s.plazas.codigo,
       plazaEstado: s.plazas.estado,
+      plazaMensajeCierre: s.plazas.mensajeCierre,
     })
     .from(s.postulaciones)
     .innerJoin(s.candidatos, eq(s.candidatos.id, s.postulaciones.candidatoId))
@@ -636,10 +671,12 @@ async function postulacionVisible(actor: Actor, postulacionId: string) {
   return fila;
 }
 
-export async function obtenerPostulacion(actor: Actor, postulacionId: string) {
+/** `ocultarDpi`: para canales que lo envían a la IA (MCP). El solicitante nunca lo ve. */
+export async function obtenerPostulacion(actor: Actor, postulacionId: string, opts: { ocultarDpi?: boolean } = {}) {
   const { postulacion: p, candidato, plaza } = await postulacionVisible(actor, postulacionId);
   await marcarVencidas(postulacionId);
   const admin = esAdmin(actor);
+  const verDpi = admin && !opts.ocultarDpi;
 
   const [respuestasForm, asignaciones, consultas, correos, notas, evaluacionesPlaza, otras] = await Promise.all([
     db
@@ -656,7 +693,13 @@ export async function obtenerPostulacion(actor: Actor, postulacionId: string) {
       .from(s.respuestas)
       .leftJoin(s.preguntasBase, eq(s.preguntasBase.id, s.respuestas.preguntaBaseId))
       .leftJoin(s.plazaPreguntas, eq(s.plazaPreguntas.id, s.respuestas.plazaPreguntaId))
-      .where(eq(s.respuestas.postulacionId, postulacionId))
+      .where(
+        and(
+          eq(s.respuestas.postulacionId, postulacionId),
+          // El DPI solo lo ve RRHH, y no se comparte con la IA.
+          verDpi ? undefined : or(isNull(s.preguntasBase.clave), sql`${s.preguntasBase.clave} <> ${CLAVE_DPI}`),
+        ),
+      )
       .orderBy(asc(sql`coalesce(${s.preguntasBase.orden}, 100 + ${s.plazaPreguntas.orden}, 1000)`)),
     db
       .select({ asignacion: s.evaluacionAsignaciones, evaluacion: s.evaluaciones })
@@ -695,7 +738,7 @@ export async function obtenerPostulacion(actor: Actor, postulacionId: string) {
       : Promise.resolve([]),
   ]);
 
-  // Detalle de cada evaluación: respuestas solo para RRHH.
+  // Detalle de cada evaluación: RRHH y el solicitante dueño (postulacionVisible ya lo validó).
   const evaluaciones = await Promise.all(
     asignaciones.map(async ({ asignacion: a, evaluacion: e }) => {
       const base = {
@@ -715,7 +758,6 @@ export async function obtenerPostulacion(actor: Actor, postulacionId: string) {
         reabiertaEn: a.reabiertaEn,
         vecesReabierta: a.vecesReabierta,
       };
-      if (!admin) return { ...base, detalle: null };
       const [respuestas, archivos] = await Promise.all([
         db
           .select({
@@ -779,14 +821,6 @@ function soloAdmin(actor: Actor) {
   if (!esAdmin(actor)) throw new ErrorDominio("prohibido", "Solo RRHH puede gestionar candidatos");
 }
 
-const MENSAJE_ETAPA: Partial<Record<EtapaPostulacion, string>> = {
-  en_revision: "Tu postulación está siendo revisada por nuestro equipo.",
-  entrevista: "¡Buenas noticias! Queremos conocerte en una entrevista. Te contactaremos para coordinar el horario.",
-  oferta: "¡Felicidades! Avanzaste a la etapa de oferta. Pronto te contactaremos con los detalles.",
-  contratado: "¡Bienvenido/a al equipo! Pronto recibirás los siguientes pasos para tu ingreso.",
-  descartado:
-    "Agradecemos mucho tu tiempo e interés. En esta ocasión decidimos continuar con otros perfiles. Guardaremos tus datos para futuras oportunidades.",
-};
 
 export async function cambiarEtapa(
   actor: Actor,
@@ -1032,6 +1066,19 @@ export async function descargarArchivoPanel(actor: Actor, archivoId: string) {
       join postulaciones p on p.id = r.postulacion_id
       join plazas pl on pl.id = p.plaza_id
       where r.archivo_id = ${archivoId}::uuid and pl.solicitante_id = ${actor.id}::uuid and pl.eliminada_en is null
+      union all
+      -- Adjuntos de las evaluaciones de sus plazas (los configura él también)
+      select 1 from evaluacion_archivos ea
+      join evaluaciones e on e.id = ea.evaluacion_id
+      join plazas pl on pl.id = e.plaza_id
+      where ea.archivo_id = ${archivoId}::uuid and pl.solicitante_id = ${actor.id}::uuid and pl.eliminada_en is null
+      union all
+      -- Entregas de los candidatos en esas evaluaciones
+      select 1 from asignacion_archivos aa
+      join evaluacion_asignaciones a on a.id = aa.asignacion_id
+      join postulaciones p on p.id = a.postulacion_id
+      join plazas pl on pl.id = p.plaza_id
+      where aa.archivo_id = ${archivoId}::uuid and pl.solicitante_id = ${actor.id}::uuid and pl.eliminada_en is null
       limit 1
     `);
     if (!permitido) throw new ErrorDominio("no_encontrado", "Archivo no encontrado");

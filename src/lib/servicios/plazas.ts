@@ -3,10 +3,13 @@
  * Lo usan el panel web y el servidor MCP: los permisos viven AQUÍ, no en la UI.
  */
 import "server-only";
-import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema as s } from "@/lib/db";
+import { urlPortal } from "@/lib/auth/enlace-candidato";
+import { MENSAJE_CIERRE, normalizarEtiquetas } from "@/lib/etiquetas";
 import { avisarCambioEstado, avisarNuevaSolicitud } from "./avisos-plazas";
+import { enviarCorreo } from "./correos";
 
 // ─── Tipos comunes ─────────────────────────────────────────────────────────
 
@@ -57,8 +60,12 @@ export const SolicitudPlazaSchema = z
     modalidad: z.enum(s.modalidad.enumValues).optional(),
     ubicacion: z.string().trim().max(160).optional(),
     justificacion: z.string().trim().max(2000).optional(),
-    /** true = guardar como borrador; false = enviar a RRHH. */
+    /** Etiquetas internas (URGENTE, BACKUP…); no se muestran al candidato. */
+    etiquetas: z.array(z.string()).max(20).default([]).transform(normalizarEtiquetas),
+    /** true = guardar como borrador; false = enviar a RRHH (o crearla, si es RRHH). */
     borrador: z.boolean().default(false),
+    /** Solo RRHH: publicarla al crearla (si no, queda aprobada sin publicar). */
+    publicar: z.boolean().default(false),
   })
   .refine((d) => d.salarioMax === undefined || d.salarioMax >= d.salarioMin, {
     message: "El salario máximo debe ser mayor o igual al mínimo",
@@ -69,14 +76,16 @@ export type SolicitudPlazaInput = z.input<typeof SolicitudPlazaSchema>;
 // ─── Máquina de estados ────────────────────────────────────────────────────
 
 const TRANSICIONES: Record<EstadoPlaza, EstadoPlaza[]> = {
-  borrador: ["solicitada", "cancelada"],
+  /** "publicada" desde borrador: solo RRHH y solo sus propias plazas (no pasan por aprobación). */
+  borrador: ["solicitada", "publicada", "cancelada"],
   solicitada: ["en_revision", "aprobada", "rechazada", "cancelada"],
   en_revision: ["solicitada", "aprobada", "rechazada", "cancelada"],
   aprobada: ["publicada", "cancelada"],
   publicada: ["en_proceso", "cubierta", "cancelada"],
   en_proceso: ["publicada", "cubierta", "cancelada"],
   rechazada: [],
-  cubierta: [],
+  /** Reabrir: la contratación se cayó y se retoma con los mismos candidatos. */
+  cubierta: ["publicada"],
   cancelada: [],
 };
 
@@ -130,9 +139,11 @@ async function cargarPlazaVisible(actor: Actor, plazaId: string, tx: Tx | typeof
 
 export async function listarPlazas(
   actor: Actor,
-  filtros: { estado?: EstadoPlaza; areaId?: string } = {},
+  filtros: { estado?: EstadoPlaza; areaId?: string; etiqueta?: string } = {},
 ) {
   const condiciones = [isNull(s.plazas.eliminadaEn)];
+  const etiqueta = filtros.etiqueta?.trim().toUpperCase();
+  if (etiqueta) condiciones.push(sql`${s.plazas.etiquetas} @> ${JSON.stringify([etiqueta])}::jsonb`);
   if (!esAdmin(actor)) condiciones.push(eq(s.plazas.solicitanteId, actor.id));
   if (filtros.estado) condiciones.push(eq(s.plazas.estado, filtros.estado));
   if (filtros.areaId) condiciones.push(eq(s.plazas.areaId, filtros.areaId));
@@ -144,6 +155,8 @@ export async function listarPlazas(
       titulo: s.plazas.titulo,
       estado: s.plazas.estado,
       area: s.areas.nombre,
+      areaId: s.plazas.areaId,
+      etiquetas: s.plazas.etiquetas,
       solicitante: s.usuarios.nombre,
       salarioMin: s.plazas.salarioMin,
       salarioMax: s.plazas.salarioMax,
@@ -233,60 +246,168 @@ export async function crearSolicitud(actor: Actor, input: SolicitudPlazaInput, c
     throw new ErrorDominio("prohibido", "Solo puedes solicitar plazas para tu área");
   }
 
-  const plaza = await db.transaction(async (tx) => {
-    if (datos.puestoId) {
-      const [puesto] = await tx
-        .select({ areaId: s.puestos.areaId })
-        .from(s.puestos)
-        .where(eq(s.puestos.id, datos.puestoId));
-      if (!puesto || puesto.areaId !== datos.areaId) {
-        throw new ErrorDominio("invalido", "El puesto no pertenece al área indicada");
-      }
-    }
-
-    const estado: EstadoPlaza = datos.borrador ? "borrador" : "solicitada";
-    const [plaza] = await tx
-      .insert(s.plazas)
-      .values({
-        areaId: datos.areaId,
-        puestoId: datos.puestoId,
-        solicitanteId: actor.id,
-        canal,
-        estado,
-        titulo: datos.titulo,
-        descripcion: datos.descripcion,
-        salarioMin: String(datos.salarioMin),
-        salarioMax: datos.salarioMax !== undefined ? String(datos.salarioMax) : null,
-        moneda: datos.moneda,
-        beneficios: datos.beneficios,
-        responsabilidades: datos.responsabilidades,
-        requisitos: datos.requisitos,
-        vacantes: datos.vacantes,
-        modalidad: datos.modalidad,
-        ubicacion: datos.ubicacion,
-        justificacion: datos.justificacion,
-      })
-      .returning({ id: s.plazas.id, codigo: s.plazas.codigo, estado: s.plazas.estado });
-
-    await tx.insert(s.plazaHistorial).values({
-      plazaId: plaza.id,
-      estadoAnterior: null,
-      estadoNuevo: estado,
-      usuarioId: actor.id,
-      canal,
-      comentario: estado === "solicitada" ? "Solicitud enviada a RRHH" : "Borrador creado",
-    });
-    await auditar(tx, actor, canal, "crear", plaza.id, { estado });
-    return plaza;
-  });
+  const plaza = await db.transaction((tx) => insertarPlaza(tx, actor, datos, canal));
   if (plaza.estado === "solicitada") await avisarNuevaSolicitud(plaza.id);
   return plaza;
+}
+
+/** Inserta la plaza (borrador o solicitada) con su historial y auditoría. */
+async function insertarPlaza(
+  tx: Tx,
+  actor: Actor,
+  datos: z.output<typeof SolicitudPlazaSchema>,
+  canal: Canal,
+  comentario?: string,
+) {
+  if (datos.puestoId) {
+    const [puesto] = await tx
+      .select({ areaId: s.puestos.areaId })
+      .from(s.puestos)
+      .where(eq(s.puestos.id, datos.puestoId));
+    if (!puesto || puesto.areaId !== datos.areaId) {
+      throw new ErrorDominio("invalido", "El puesto no pertenece al área indicada");
+    }
+  }
+
+  // RRHH no se pide aprobación a sí mismo: crea la plaza aprobada o ya publicada.
+  const estado: EstadoPlaza = datos.borrador
+    ? "borrador"
+    : esAdmin(actor)
+      ? datos.publicar ? "publicada" : "aprobada"
+      : "solicitada";
+  const ahora = new Date();
+  const [plaza] = await tx
+    .insert(s.plazas)
+    .values({
+      areaId: datos.areaId,
+      puestoId: datos.puestoId,
+      solicitanteId: actor.id,
+      canal,
+      estado,
+      titulo: datos.titulo,
+      descripcion: datos.descripcion,
+      salarioMin: String(datos.salarioMin),
+      salarioMax: datos.salarioMax !== undefined ? String(datos.salarioMax) : null,
+      moneda: datos.moneda,
+      beneficios: datos.beneficios,
+      responsabilidades: datos.responsabilidades,
+      requisitos: datos.requisitos,
+      vacantes: datos.vacantes,
+      modalidad: datos.modalidad,
+      ubicacion: datos.ubicacion,
+      justificacion: datos.justificacion,
+      etiquetas: datos.etiquetas,
+      ...((estado === "aprobada" || estado === "publicada") && { revisadaPorId: actor.id, revisadaEn: ahora }),
+      ...(estado === "publicada" && { publicadaEn: ahora }),
+    })
+    .returning({ id: s.plazas.id, codigo: s.plazas.codigo, estado: s.plazas.estado });
+
+  const textoEstado: Record<string, string> = {
+    borrador: "Borrador creado",
+    solicitada: "Solicitud enviada a RRHH",
+    aprobada: "Creada por RRHH (sin publicar)",
+    publicada: "Creada y publicada por RRHH",
+  };
+  await tx.insert(s.plazaHistorial).values({
+    plazaId: plaza.id,
+    estadoAnterior: null,
+    estadoNuevo: estado,
+    usuarioId: actor.id,
+    canal,
+    comentario: comentario ? `${comentario} · ${textoEstado[estado]}` : textoEstado[estado],
+  });
+  await auditar(tx, actor, canal, "crear", plaza.id, { estado });
+  return plaza;
+}
+
+/**
+ * Crea una plaza nueva copiando otra (aunque esté cerrada): datos del puesto,
+ * preguntas propias del formulario y evaluaciones activas con sus preguntas y
+ * adjuntos. Los candidatos NO se copian. Queda como borrador (para revisarla)
+ * o se envía directo a RRHH con `enviar`.
+ */
+export async function duplicarPlaza(
+  actor: Actor,
+  plazaId: string,
+  opts: { cambios?: Partial<Omit<SolicitudPlazaInput, "borrador" | "areaId" | "publicar">>; enviar?: boolean; publicar?: boolean } = {},
+  canal: Canal = "panel",
+) {
+  const nueva = await db.transaction(async (tx) => {
+    const origen = await cargarPlazaVisible(actor, plazaId, tx);
+    if (!esAdmin(actor) && origen.areaId !== actor.areaId) {
+      throw new ErrorDominio("prohibido", "Solo puedes solicitar plazas para tu área");
+    }
+    const datos = validar(SolicitudPlazaSchema, {
+      areaId: origen.areaId,
+      puestoId: origen.puestoId ?? undefined,
+      titulo: origen.titulo,
+      descripcion: origen.descripcion ?? undefined,
+      salarioMin: Number(origen.salarioMin),
+      salarioMax: origen.salarioMax !== null ? Number(origen.salarioMax) : undefined,
+      moneda: origen.moneda,
+      beneficios: origen.beneficios,
+      responsabilidades: origen.responsabilidades,
+      requisitos: origen.requisitos,
+      vacantes: origen.vacantes,
+      modalidad: origen.modalidad ?? undefined,
+      ubicacion: origen.ubicacion ?? undefined,
+      justificacion: origen.justificacion ?? undefined,
+      etiquetas: origen.etiquetas,
+      ...opts.cambios,
+      borrador: !opts.enviar && !opts.publicar,
+      publicar: opts.publicar ?? false,
+    });
+    const plaza = await insertarPlaza(tx, actor, datos, canal, `Copia de ${origen.codigo}`);
+
+    // Preguntas propias del formulario
+    const preguntas = await tx.select().from(s.plazaPreguntas).where(eq(s.plazaPreguntas.plazaId, origen.id));
+    if (preguntas.length > 0) {
+      await tx.insert(s.plazaPreguntas).values(
+        preguntas.map((p) => ({
+          plazaId: plaza.id, texto: p.texto, ayuda: p.ayuda, tipo: p.tipo, opciones: p.opciones, obligatoria: p.obligatoria, orden: p.orden,
+        })),
+      );
+    }
+
+    // Evaluaciones activas, con sus preguntas y adjuntos (los archivos se comparten, no se duplican)
+    const evaluaciones = await tx
+      .select()
+      .from(s.evaluaciones)
+      .where(and(eq(s.evaluaciones.plazaId, origen.id), eq(s.evaluaciones.activa, true)));
+    for (const e of evaluaciones) {
+      const [copia] = await tx
+        .insert(s.evaluaciones)
+        .values({
+          plazaId: plaza.id, tipo: e.tipo, titulo: e.titulo, instrucciones: e.instrucciones, lectura: e.lectura,
+          tiempoLimiteMinutos: e.tiempoLimiteMinutos, diasParaEntregar: e.diasParaEntregar, permiteAdjuntos: e.permiteAdjuntos,
+          criteriosCalificacion: e.criteriosCalificacion, orden: e.orden, activa: true,
+        })
+        .returning({ id: s.evaluaciones.id });
+      const ps = await tx.select().from(s.evaluacionPreguntas).where(eq(s.evaluacionPreguntas.evaluacionId, e.id));
+      if (ps.length > 0) {
+        await tx.insert(s.evaluacionPreguntas).values(
+          ps.map((p) => ({
+            evaluacionId: copia.id, texto: p.texto, tipo: p.tipo, opciones: p.opciones, respuestaCorrecta: p.respuestaCorrecta,
+            respuestaEsperada: p.respuestaEsperada, puntaje: p.puntaje, obligatoria: p.obligatoria, orden: p.orden,
+          })),
+        );
+      }
+      const adjuntos = await tx.select().from(s.evaluacionArchivos).where(eq(s.evaluacionArchivos.evaluacionId, e.id));
+      if (adjuntos.length > 0) {
+        await tx.insert(s.evaluacionArchivos).values(adjuntos.map((a) => ({ evaluacionId: copia.id, archivoId: a.archivoId })));
+      }
+    }
+    await auditar(tx, actor, canal, "duplicar", plaza.id, { origen: origen.codigo, preguntas: preguntas.length, evaluaciones: evaluaciones.length });
+    return { ...plaza, origen: origen.codigo, preguntasCopiadas: preguntas.length, evaluacionesCopiadas: evaluaciones.length };
+  });
+  if (nueva.estado === "solicitada") await avisarNuevaSolicitud(nueva.id);
+  return nueva;
 }
 
 export async function editarSolicitud(
   actor: Actor,
   plazaId: string,
-  cambios: Partial<Omit<SolicitudPlazaInput, "borrador" | "areaId">>,
+  cambios: Partial<Omit<SolicitudPlazaInput, "borrador" | "areaId" | "publicar">>,
   canal: Canal = "panel",
 ) {
   return db.transaction(async (tx) => {
@@ -310,6 +431,7 @@ export async function editarSolicitud(
       modalidad: plaza.modalidad ?? undefined,
       ubicacion: plaza.ubicacion ?? undefined,
       justificacion: plaza.justificacion ?? undefined,
+      etiquetas: plaza.etiquetas,
       ...cambios,
     });
 
@@ -326,6 +448,7 @@ export async function editarSolicitud(
         ubicacion: combinado.ubicacion ?? null,
         justificacion: combinado.justificacion ?? null,
         descripcion: combinado.descripcion ?? null,
+        etiquetas: combinado.etiquetas,
     };
     // Solo registra en auditoría los campos que realmente cambiaron.
     const normal = (v: unknown) => JSON.stringify(v ?? null);
@@ -344,9 +467,18 @@ export async function cambiarEstado(
   actor: Actor,
   plazaId: string,
   nuevo: EstadoPlaza,
-  opts: { comentario?: string; canal?: Canal } = {},
+  opts: {
+    comentario?: string;
+    canal?: Canal;
+    /** Al cubrir o cancelar: mensaje para los postulantes (si falta, el sugerido). */
+    mensajeCierre?: string;
+    /** Al cubrir o cancelar: enviarlo por correo a quienes siguen en proceso. */
+    notificarPostulantes?: boolean;
+  } = {},
 ) {
   const canal = opts.canal ?? "panel";
+  const cierra = nuevo === "cubierta" || nuevo === "cancelada";
+  const mensajeCierre = cierra ? (opts.mensajeCierre?.trim() || MENSAJE_CIERRE[nuevo]).slice(0, 2000) : null;
   const resultado = await db.transaction(async (tx) => {
     const plaza = await cargarPlazaVisible(actor, plazaId, tx);
     const permitidas = esAdmin(actor)
@@ -359,12 +491,16 @@ export async function cambiarEstado(
         `No se puede pasar de "${plaza.estado}" a "${nuevo}"`,
       );
     }
+    if (plaza.estado === "borrador" && nuevo === "publicada" && plaza.solicitanteId !== actor.id) {
+      throw new ErrorDominio("transicion_invalida", "Ese borrador es del solicitante: debe enviarlo a RRHH primero");
+    }
     if ((nuevo === "rechazada" || nuevo === "en_revision") && !opts.comentario?.trim()) {
       throw new ErrorDominio("invalido", "Indica el motivo para el solicitante");
     }
 
     const ahora = new Date();
-    const esRevision = ["en_revision", "aprobada", "rechazada"].includes(nuevo);
+    const esRevision = ["en_revision", "aprobada", "rechazada"].includes(nuevo) || (plaza.estado === "borrador" && nuevo === "publicada");
+    const reabre = plaza.estado === "cubierta" && nuevo === "publicada";
     await tx
       .update(s.plazas)
       .set({
@@ -375,7 +511,13 @@ export async function cambiarEstado(
           motivoRevision: opts.comentario ?? null,
         }),
         ...(nuevo === "publicada" && !plaza.publicadaEn && { publicadaEn: ahora }),
-        ...((nuevo === "cubierta" || nuevo === "cancelada") && { cerradaEn: ahora }),
+        ...(cierra && { cerradaEn: ahora, mensajeCierre }),
+        // Al reabrir vuelve a recibir postulaciones aunque su fecha límite ya hubiera pasado.
+        ...(reabre && {
+          cerradaEn: null,
+          mensajeCierre: null,
+          ...(plaza.fechaLimitePostulacion && plaza.fechaLimitePostulacion <= ahora && { fechaLimitePostulacion: null }),
+        }),
       })
       .where(eq(s.plazas.id, plazaId));
 
@@ -385,14 +527,48 @@ export async function cambiarEstado(
       estadoNuevo: nuevo,
       usuarioId: actor.id,
       canal,
-      comentario: opts.comentario,
+      comentario: opts.comentario ?? (reabre ? "Plaza reabierta" : undefined),
     });
-    await auditar(tx, actor, canal, "cambiar_estado", plazaId, { de: plaza.estado, a: nuevo });
+    await auditar(tx, actor, canal, reabre ? "reabrir" : "cambiar_estado", plazaId, { de: plaza.estado, a: nuevo });
     return { id: plazaId, estadoAnterior: plaza.estado, estado: nuevo };
   });
   if (nuevo === "solicitada") await avisarNuevaSolicitud(plazaId, resultado.estadoAnterior !== "borrador");
   else await avisarCambioEstado(plazaId, nuevo, actor.id, opts.comentario);
-  return resultado;
+  const postulantesAvisados = cierra && opts.notificarPostulantes && mensajeCierre ? await avisarCierre(plazaId, mensajeCierre) : 0;
+  return { ...resultado, ...(cierra && { mensajeCierre, postulantesAvisados }) };
+}
+
+/** Etapas en las que el candidato ya tiene una respuesta final: no se le avisa del cierre. */
+const ETAPAS_FINALES = ["contratado", "descartado", "retirado"] as const;
+
+/** Postulantes que siguen en proceso (a quienes se avisaría al cerrar la plaza). */
+async function postulantesEnProceso(plazaId: string) {
+  return db
+    .select({ postulacionId: s.postulaciones.id, nombre: s.candidatos.nombre, email: s.candidatos.email })
+    .from(s.postulaciones)
+    .innerJoin(s.candidatos, eq(s.candidatos.id, s.postulaciones.candidatoId))
+    .where(and(eq(s.postulaciones.plazaId, plazaId), notInArray(s.postulaciones.etapa, [...ETAPAS_FINALES])));
+}
+
+export async function contarPostulantesEnProceso(plazaId: string) {
+  return (await postulantesEnProceso(plazaId)).length;
+}
+
+async function avisarCierre(plazaId: string, mensaje: string) {
+  const [plaza] = await db.select({ titulo: s.plazas.titulo }).from(s.plazas).where(eq(s.plazas.id, plazaId)).limit(1);
+  const destinatarios = await postulantesEnProceso(plazaId);
+  for (const d of destinatarios) {
+    await enviarCorreo({
+      tipo: "cierre_plaza",
+      para: d.email,
+      asunto: `Actualización sobre la plaza: ${plaza.titulo}`,
+      titulo: `Hola, ${d.nombre.split(" ")[0]}`,
+      parrafos: [mensaje],
+      boton: { texto: "Ver mi postulación", url: urlPortal(d.postulacionId) },
+      refs: { plazaId, postulacionId: d.postulacionId },
+    });
+  }
+  return destinatarios.length;
 }
 
 export const aprobarPlaza = (actor: Actor, plazaId: string, comentario?: string, canal?: Canal) =>
@@ -440,10 +616,19 @@ export function accionesDisponibles(actor: Actor, plaza: { estado: EstadoPlaza; 
   if (esAdmin(actor)) {
     // "Enviar/reenviar a RRHH" es acción del solicitante; RRHH no se la envía a sí mismo
     // (salvo que el admin sea quien solicitó la plaza).
+    // RRHH publica directo sus propios borradores; no se los envía a sí mismo.
+    if (plaza.estado === "borrador") {
+      return plaza.solicitanteId === actor.id ? ["publicada", "cancelada"] : ["cancelada"];
+    }
     return TRANSICIONES[plaza.estado].filter((e) => e !== "solicitada" || plaza.solicitanteId === actor.id);
   }
   if (plaza.solicitanteId !== actor.id) return [];
   return TRANSICIONES_SOLICITANTE[plaza.estado] ?? [];
+}
+
+/** RRHH duplica cualquiera; el solicitante, las suyas de su área. */
+export function puedeDuplicar(actor: Actor, plaza: { solicitanteId: string; areaId: string }) {
+  return esAdmin(actor) || (plaza.solicitanteId === actor.id && plaza.areaId === actor.areaId);
 }
 
 export function puedeEditar(actor: Actor, plaza: { estado: EstadoPlaza; solicitanteId: string }) {

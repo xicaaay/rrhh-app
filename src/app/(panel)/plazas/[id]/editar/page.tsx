@@ -7,23 +7,24 @@ import { Card, PageHeader } from "@/components/ui";
 import { getActor } from "@/lib/auth/dal";
 import * as P from "@/lib/servicios/plazas";
 
-export default function EditarPlazaPage({ params }: PageProps<"/plazas/[id]/editar">) {
+export default function EditarPlazaPage({ params, searchParams }: PageProps<"/plazas/[id]/editar">) {
   return (
     <div className="max-w-3xl">
-      <PageHeader titulo="Editar solicitud" />
+      <PageHeader titulo="Editar plaza" />
       <Card className="p-6">
         <Suspense fallback={<Cargando alto="h-96" />}>
-          <Formulario params={params} />
+          <Formulario params={params} searchParams={searchParams} />
         </Suspense>
       </Card>
     </div>
   );
 }
 
-async function Formulario({ params }: Pick<PageProps<"/plazas/[id]/editar">, "params">) {
+async function Formulario({ params, searchParams }: PageProps<"/plazas/[id]/editar">) {
   const { id } = await params;
+  const { copia } = await searchParams;
   if (!P.esUuid(id)) notFound();
-  const { actor } = await getActor();
+  const { usuario, actor } = await getActor();
   const plaza = await P.obtenerPlaza(actor, id).catch((e) => {
     if (e instanceof P.ErrorDominio) notFound();
     throw e;
@@ -41,25 +42,40 @@ async function Formulario({ params }: Pick<PageProps<"/plazas/[id]/editar">, "pa
   // Para mostrar el área/puesto actuales aunque el actor sea admin.
   const catalogo = await P.catalogoParaSolicitud({ ...actor, rol: "admin" });
   return (
-    <FormularioPlaza
-      catalogo={catalogo}
-      valores={{
-        id: plaza.id,
-        estado: plaza.estado,
-        areaId: plaza.areaId,
-        puestoId: plaza.puestoId,
-        titulo: plaza.titulo,
-        descripcion: plaza.descripcion,
-        salarioMin: plaza.salarioMin,
-        salarioMax: plaza.salarioMax,
-        beneficios: plaza.beneficios,
-        responsabilidades: plaza.responsabilidades,
-        requisitos: plaza.requisitos,
-        vacantes: plaza.vacantes,
-        modalidad: plaza.modalidad,
-        ubicacion: plaza.ubicacion,
-        justificacion: plaza.justificacion,
-      }}
-    />
+    <>
+      {typeof copia === "string" && plaza.estado === "borrador" && (
+        <div className="mb-5 rounded-lg bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
+          <p className="font-medium">Copia de {copia} creada como borrador ({plaza.codigo}).</p>
+          <p className="mt-1 text-indigo-800">
+            Se copiaron los datos, las preguntas del formulario y las evaluaciones; los candidatos no. Revisa lo que cambió
+            (salario, vacantes, justificación) y usa{" "}
+            <strong>{usuario.rol === "admin" ? "Guardar y publicar" : "Guardar y enviar a RRHH"}</strong>.
+          </p>
+        </div>
+      )}
+      <FormularioPlaza
+        catalogo={catalogo}
+        esAdmin={usuario.rol === "admin"}
+        esPropia={plaza.solicitanteId === actor.id}
+        valores={{
+          id: plaza.id,
+          estado: plaza.estado,
+          areaId: plaza.areaId,
+          puestoId: plaza.puestoId,
+          titulo: plaza.titulo,
+          descripcion: plaza.descripcion,
+          salarioMin: plaza.salarioMin,
+          salarioMax: plaza.salarioMax,
+          beneficios: plaza.beneficios,
+          responsabilidades: plaza.responsabilidades,
+          requisitos: plaza.requisitos,
+          vacantes: plaza.vacantes,
+          modalidad: plaza.modalidad,
+          ubicacion: plaza.ubicacion,
+          justificacion: plaza.justificacion,
+          etiquetas: plaza.etiquetas,
+        }}
+      />
+    </>
   );
 }
